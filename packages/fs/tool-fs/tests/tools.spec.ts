@@ -815,7 +815,7 @@ describe('sandbox escalation API (write/edit)', () => {
     }
   }
 
-  async function setupConfining(opts: { approval?: boolean } = {}) {
+  async function setupConfining(opts: { approval?: boolean; enableSandboxEscalation?: boolean } = {}) {
     const ctx = new Context()
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
@@ -823,7 +823,7 @@ describe('sandbox escalation API (write/edit)', () => {
     await ctx.plugin(SandboxingFakeFs)
     await ctx.plugin(FsPolicy)
     if (opts.approval === true) await ctx.plugin(ApprovalService)
-    await ctx.plugin(ToolFs)
+    await ctx.plugin(ToolFs, { enableSandboxEscalation: opts.enableSandboxEscalation ?? true })
     return { ctx, fs: ctx.fs as SandboxingFakeFs }
   }
 
@@ -869,6 +869,29 @@ describe('sandbox escalation API (write/edit)', () => {
       const props = fsSchema(ctx, name).parameters.properties
       expect(props['sandbox_permissions']?.enum).toEqual(['workspace-write', 'danger-full-access'])
       expect(props['justification']).toBeDefined()
+    }
+  })
+
+  it('keeps the standing write policy when deployment disables escalation', async () => {
+    const { ctx, fs } = await setupConfining({ approval: true, enableSandboxEscalation: false })
+    try {
+      for (const name of ['write', 'edit'] as const) {
+        expect(fsSchema(ctx, name).parameters.properties).not.toHaveProperty('sandbox_permissions')
+        expect(fsSchema(ctx, name).parameters.properties).not.toHaveProperty('justification')
+      }
+      const agent = escalationAgent([{ type: 'sandbox/mode', data: { mode: 'read-only' } }])
+      const plain = { file_path: 'a.txt', content: 'x' }
+      const refused = await call(ctx, 'write', {
+        ...plain, sandbox_permissions: 'workspace-write', justification: 'the write needs it',
+      }, agent)
+      expect(refused.isError).toBe(true)
+      expect(text(refused)).toContain('sandbox escalation is disabled for this deployment')
+      expect(fs.stamped).toEqual([])
+
+      expect((await call(ctx, 'write', plain, agent)).isError).toBe(false)
+      expect(fs.stamped).toEqual([{ mode: 'read-only', workspaceRoot: resolve('/session-project') }])
+    } finally {
+      await ctx.fiber.dispose()
     }
   })
 

@@ -18,7 +18,7 @@ await ctx.plugin(ToolFs)                                  // this package — re
 
 ## 配置
 
-所有键均为可选；默认值是随产品交付的读取上限。
+所有键均为可选。
 
 | 键 | 默认值 | 含义 |
 |---|---|---|
@@ -26,6 +26,7 @@ await ctx.plugin(ToolFs)                                  // this package — re
 | `readMaxLineLength` | `2000` | 每行截断前保留的字符数（后缀会说明上限）。 |
 | `readMaxBytes` | `51200` | 一次 `read` 调用所选行的字节上限；溢出时以「已达上限」footer 结束窗口。 |
 | `readStreamMinSize` | `10485760` | 大于等于该大小或大小未知的文件采用流式读取，而不是整体加载到内存。 |
+| `enableSandboxEscalation` | `true` | 设为 `false` 时隐藏升权参数并拒绝升权请求。普通写入和编辑仍遵守会话的沙箱策略。 |
 
 ## 工具（schema 见[文件系统工具 schema Agent Note](../../../.agents/notes/implemented/feature/2026-06-17-filesystem-tool-schemas.md)）
 

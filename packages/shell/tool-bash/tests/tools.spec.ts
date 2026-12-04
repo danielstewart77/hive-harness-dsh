@@ -181,7 +181,7 @@ class CountingStartExecutor extends ShellExecutor {
   }
 }
 
-async function setupSandboxed(withApproval = false) {
+async function setupSandboxed(withApproval = false, enableSandboxEscalation = true) {
   const ctx = new Context()
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
@@ -192,7 +192,7 @@ async function setupSandboxed(withApproval = false) {
   await ctx.plugin(RecordingSandboxExecutor)
   if (withApproval) await ctx.plugin(ApprovalService)
   await ctx.plugin(BashEnvPlugin)
-  await ctx.plugin(ToolBash)
+  await ctx.plugin(ToolBash, { enableSandboxEscalation })
   return { ctx, bash: ctx.shell as RecordingSandboxExecutor }
 }
 
@@ -595,6 +595,28 @@ describe('sandbox escalation through the generic task producer', () => {
       { command: 'true', description: 'd', sandbox_permissions: 'workspace-write', justification: ' ' },
     ]) {
       expect((await call(ctx, 'bash', args)).isError).toBe(true)
+    }
+  })
+
+  it('runs ordinary commands under the standing mode when deployment disables escalation', async () => {
+    const { ctx, bash } = await setupSandboxed(true, false)
+    try {
+      const schema = ctx.tools.schemas().find(item => item.name === 'bash')!
+      expect(schema.parameters.properties).not.toHaveProperty('sandbox_permissions')
+      expect(schema.parameters.properties).not.toHaveProperty('justification')
+      expect(schema.description).not.toContain('approval prompt')
+
+      const agent = sandboxAgent('read-only', ctx)
+      ctx.agents.register(agent)
+      const refused = await call(ctx, 'bash', escalate, agent)
+      expect(refused.isError).toBe(true)
+      expect(text(refused)).toContain('sandbox escalation is disabled for this deployment')
+      expect(bash.modes).toEqual([])
+
+      expect((await call(ctx, 'bash', { command: 'true' }, agent)).isError).toBe(false)
+      expect(bash.modes).toEqual(['read-only'])
+    } finally {
+      await ctx.fiber.dispose()
     }
   })
 
