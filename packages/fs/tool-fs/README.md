@@ -18,7 +18,7 @@ await ctx.plugin(ToolFs)                                  // this package — re
 
 ## Config
 
-All keys are optional; the defaults are the shipped read caps.
+All keys are optional.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -26,6 +26,7 @@ All keys are optional; the defaults are the shipped read caps.
 | `readMaxLineLength` | `2000` | Characters kept per line before truncation (the suffix names the cap). |
 | `readMaxBytes` | `51200` | Byte cap on one `read` call's selected lines; overflow ends the window with a "capped" footer. |
 | `readStreamMinSize` | `10485760` | Files at or above this size (or with unknown size) stream instead of loading whole into memory. |
+| `enableSandboxEscalation` | `true` | Set to `false` to hide escalation fields and reject escalation requests. Ordinary mutations still use the session's sandbox policy. |
 
 ## Tools (schemas per [the filesystem tool schemas Agent Note](../../../.agents/notes/implemented/feature/2026-06-17-filesystem-tool-schemas.md))
 

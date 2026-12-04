@@ -109,6 +109,16 @@
   config:
     env: !!js ({ ...process.env })
 
+# Full-access Hive processes start with approval policy 'never'. Omit
+# escalation parameters that the Bash and file tools cannot honor.
+- id: tool-bash
+  config:
+    enableSandboxEscalation: !!js process.env.DSH_PERMISSION_MODE !== 'danger-full-access'
+
+- id: tool-fs
+  config:
+    enableSandboxEscalation: !!js process.env.DSH_PERMISSION_MODE !== 'danger-full-access'
+
 # Never compacts on its own. The hive rotates a conversation that has outgrown
 # its model onto a fresh one carrying a summary, and decides when from the size
 # every turn reports; a harness that quietly shrank the conversation underneath

@@ -36,14 +36,14 @@ export interface EscalationSchemaFields {
  * product of `ctx` at plugin apply time.
  */
 export class FsSandboxController {
-  /** The escalation targets this composition advertises (`[]` when no confining backend is mounted). */
+  /** The escalation targets this composition advertises, or `[]` when escalation is unavailable. */
   readonly escalationModes: readonly SandboxMode[]
   /** Shared per-session policy resolver, required by a confining backend. */
   private readonly policy: SandboxPolicyService | undefined
 
-  constructor(private readonly ctx: Context) {
+  constructor(private readonly ctx: Context, private readonly escalationEnabled: boolean) {
     const defaultMode = ctx.fs.sandboxMode
-    this.escalationModes = defaultMode === undefined ? [] : ESCALATION_TARGETS
+    this.escalationModes = defaultMode === undefined || !escalationEnabled ? [] : ESCALATION_TARGETS
     this.policy = defaultMode === undefined ? undefined : ctx.get('sandboxPolicy')
     if (defaultMode !== undefined && this.policy === undefined) {
       throw new Error('tool-fs: the mounted filesystem confines but ctx.sandboxPolicy is missing')
@@ -90,6 +90,9 @@ export class FsSandboxController {
     const standingPolicy = this.policy?.resolve({ ...exec.agent ? { session: exec.agent.session } : {} })
     if (args.sandbox_permissions === undefined || args.justification === undefined) {
       return standingPolicy
+    }
+    if (!this.escalationEnabled) {
+      throw new HarnessError('sandbox escalation is disabled for this deployment', UNSUPPORTED_CAPABILITY_CODE)
     }
     if (this.escalationModes.length === 0) {
       throw new HarnessError('sandbox_permissions is not available in this composition (no sandboxing filesystem to escalate)', UNSUPPORTED_CAPABILITY_CODE)

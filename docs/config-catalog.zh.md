@@ -2347,6 +2347,8 @@ export type TokenMeterConfig = Record<string, never>
 export interface Config {
   /** Expose `run_in_background` (default true); disabled calls are also rejected. */
   enableRunInBackground?: boolean
+  /** Expose and accept requests for approval of a wider sandbox mode (default true). */
+  enableSandboxEscalation?: boolean
 }
 ```
 
@@ -2391,6 +2393,8 @@ export interface Config {
   readMaxBytes?: number
   /** Files at or above this size stream instead of loading whole into memory. */
   readStreamMinSize?: number
+  /** Expose and accept requests for approval of a wider sandbox mode (default true). */
+  enableSandboxEscalation?: boolean
 }
 ```
 
