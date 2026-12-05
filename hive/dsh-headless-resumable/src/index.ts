@@ -50,7 +50,7 @@ export type { FailureWatch } from './traffic.ts'
 export type { FailedCall } from './traffic.ts'
 import type { SessionMode } from './startup.ts'
 import { runInteractive, terminalIo } from './interactive.ts'
-import { runResident, stdioIo } from './resident.ts'
+import { runResident, shellLimits, stdioIo, toolDoneLine, toolLine } from './resident.ts'
 
 /** Stable Cordis plugin name. */
 export const name = 'resumable-headless-runner'
@@ -427,12 +427,24 @@ export async function run(
   // is streamed rather than the second turn's. The subscription outlives every
   // goal round: each round is another model turn on the same agent, and a
   // per-round subscription would stream round one and go quiet for the rest.
+  const limits = shellLimits(agent.ctx)
   const stopStreaming = agent.ctx.on('session/event', (session, event) => {
     // This conversation's own events only. Scope containment admits a listener
     // tagged with an ancestor to events dispatched to a descendant key, and an
     // in-process subagent is created from this agent's context — so without
     // this the delegate's prose streams to the surface in the mind's own voice,
     // interleaved with the mind's and attributed to it.
+    //
+    // A command starting or ending is written whoever's it is, the mind's or
+    // a delegate's. A dispatch that works without speaking writes nothing
+    // else, and a reader stopping turns for silence would otherwise stop a
+    // run forty commands into its work (Daniel, 2026-12-05: "If nothing went
+    // wrong, we should not stop a good run").
+    const call = toolLine(event, limits) ?? toolDoneLine(event)
+    if (call !== undefined) {
+      io.stdout.write(JSON.stringify(call) + '\n')
+      return
+    }
     if (session.id !== agent.session.id) return
     const delta = streamDelta(event)
     if (delta !== undefined) {
