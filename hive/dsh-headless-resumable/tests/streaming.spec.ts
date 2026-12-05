@@ -44,6 +44,42 @@ describe('a turn written as it happens', () => {
     await test.ctx.fiber.dispose()
   })
 
+  it('writes a command starting and ending in a dispatch that says nothing', async () => {
+    // A dispatch that only works writes no prose. A reader that stops a turn
+    // for silence would stop this one forty commands into its work unless the
+    // commands themselves are on the stream (Daniel, 2026-12-05: "If nothing
+    // went wrong, we should not stop a good run").
+    const silentTurn: Script = (session, message, turn) => {
+      const live = session as unknown as {
+        append(type: string, data: unknown, options?: unknown): void
+      }
+      live.append('turn/start', { turn })
+      live.append('step/start', { turn, step: 1 })
+      live.append('user/message', message, { surfaceOp: 'append' })
+      live.append('tool/call', {
+        turn, step: 1, callId: 'call-a', name: 'bash', arguments: '{"command":"export KEY=hunter2"}',
+      })
+      live.append('tool/result', {
+        turn,
+        step: 1,
+        message: { role: 'tool', content: [], source: { kind: 'tool', callId: 'call-a' } },
+      }, { surfaceOp: 'append' })
+      live.append('step/end', { turn, step: 1 })
+      live.append('turn/end', { turn, reason: { kind: 'completed' } })
+    }
+    const test = await bench(silentTurn)
+
+    await test.run({ task: 'do the work', sessionId: 'conv-silent-dispatch', mode: 'create' })
+
+    const lines = stdoutSoFar.out.trim().split('\n').map(line => JSON.parse(line) as Record<string, unknown>)
+    expect(lines.filter(line => line['tool'] !== undefined || line['tool_done'] !== undefined)).toEqual([
+      { tool: { id: 'call-a', name: 'bash' } },
+      { tool_done: { id: 'call-a' } },
+    ])
+    expect(stdoutSoFar.out).not.toContain('hunter2')
+    await test.ctx.fiber.dispose()
+  })
+
   it('writes the model reasoning too, labelled apart from its answer', async () => {
     const test = await bench(streamingTurn)
 

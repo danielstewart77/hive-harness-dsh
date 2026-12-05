@@ -146,6 +146,23 @@ export function completedMessage(event: SessionEvent): string | undefined {
   return text === '' ? undefined : text
 }
 
+/** How much of a call's caption goes on its line. */
+const CAPTION_LIMIT = 160
+
+/** The tools whose commands the mounted shell executor runs. */
+const SHELL_TOOLS: ReadonlySet<string> = new Set(['bash', 'pwsh'])
+
+/** What a tool line may say about a call's own time limit. */
+export interface CallLimits {
+  /**
+   * The time limit the shell will actually hold this command to, in
+   * milliseconds, or undefined when it cannot be known. Asked of the mounted
+   * executor, because the limit that matters is the effective one: a command
+   * that names none still runs under the executor's default and cap.
+   */
+  shellLimitMs?(request: { command: string, timeoutMs?: number }): number | undefined
+}
+
 /**
  * The line announcing a tool call, or undefined for any other event.
  *
@@ -153,13 +170,80 @@ export function completedMessage(event: SessionEvent): string | undefined {
  * of prose - writes no delta and no message, so everything listening on this
  * stream hears a silence indistinguishable from a hung turn (Daniel,
  * 2026-11-22: a working build was read as dead and killed). One line per call
- * is the evidence that the turn is moving. It names the call and the tool and
- * nothing else: the arguments are where a command carries a credential, and
- * nothing reading this line needs them.
+ * is the evidence that the turn is moving. It names the call and the tool,
+ * and never the arguments: they are where a command carries a credential.
+ *
+ * Two things ride beside the name when the call has them, because a turn
+ * stopped for stalling has to say what it was stalled on (Daniel, 2026-12-05:
+ * "ran for 900 seconds and was stopped" is "the most useless non-informative
+ * message"). `description` is the call's own caption - narration the model
+ * wrote for a surface to show, cut short. `limitMs` is how long the shell
+ * will let a foreground command run, so a reader can tell a long command from
+ * a stuck one. A background command returns at once and carries no limit.
  */
-export function toolLine(event: SessionEvent): Record<string, unknown> | undefined {
+export function toolLine(event: SessionEvent, limits: CallLimits = {}): Record<string, unknown> | undefined {
   if (event.type !== 'tool/call') return undefined
-  return { tool: { id: event.data.callId, name: event.data.name } }
+  const call: Record<string, unknown> = { id: event.data.callId, name: event.data.name }
+  let args: Record<string, unknown> = {}
+  try {
+    const parsed: unknown = JSON.parse(event.data.arguments)
+    if (typeof parsed === 'object' && parsed !== null) args = parsed as Record<string, unknown>
+  } catch {
+    // A call whose arguments do not parse is still a call that started.
+  }
+  const caption = typeof args.description === 'string' ? args.description.trim() : ''
+  // Cut by character, not by code unit: half an emoji is a lone surrogate, and
+  // the first strict encoder it meets refuses it on the path reporting a stall.
+  if (caption !== '') call.description = Array.from(caption).slice(0, CAPTION_LIMIT).join('')
+  // Only the tools the shell executor runs. Another tool with a `command`
+  // argument is not held to the shell's limit, and saying it is would hold a
+  // reader's stall check open for a limit nothing enforces.
+  if (SHELL_TOOLS.has(event.data.name) && typeof args.command === 'string' && args.run_in_background !== true) {
+    let limitMs: number | undefined
+    try {
+      limitMs = limits.shellLimitMs?.({
+        command: args.command,
+        ...typeof args.timeoutMs === 'number' ? { timeoutMs: args.timeoutMs } : {},
+      })
+    } catch {
+      // The executor refuses a request the tool is about to refuse too; the
+      // call then ends at once and its line needs no limit.
+    }
+    if (typeof limitMs === 'number' && Number.isFinite(limitMs) && limitMs > 0) call.limitMs = limitMs
+  }
+  return { tool: call }
+}
+
+/**
+ * The shell's own answer to how long it will let a command run.
+ *
+ * Asked per call rather than read once: the executor is a service, and one
+ * remounted with another configuration answers with the limit it now holds.
+ * @param ctx - the agent's context, where the executor is mounted if any is.
+ */
+export function shellLimits(ctx: Context): CallLimits {
+  return {
+    shellLimitMs: request => {
+      const shell = (ctx as unknown as { get(name: string): unknown }).get('shell') as
+        { resolve?(request: { command: string, timeoutMs?: number }): { timeoutMs?: number } } | undefined
+      return shell?.resolve?.(request).timeoutMs
+    },
+  }
+}
+
+/**
+ * The line saying a tool call has ended, or undefined for any other event.
+ *
+ * The other half of {@link toolLine}. Without it a reader that saw a call
+ * start cannot tell a command still running from a model thinking about its
+ * result, and so cannot say which of the two a silent turn was waiting on.
+ * It carries the call's id and nothing of what the call returned.
+ */
+export function toolDoneLine(event: SessionEvent): Record<string, unknown> | undefined {
+  if (event.type !== 'tool/result') return undefined
+  const source = event.data.message.source as { kind?: string, callId?: string } | undefined
+  if (source?.kind !== 'tool' || typeof source.callId !== 'string') return undefined
+  return { tool_done: { id: source.callId } }
 }
 
 /**
@@ -239,6 +323,8 @@ export async function runResident(
 
   // Taken once, before any turn, and never dropped. A per-turn subscription
   // would be deaf in exactly the window this driver exists to cover.
+  const limits = shellLimits(agent.ctx)
+
   const stopStreaming = agent.ctx.on('session/event', (session, event) => {
     // This conversation's own events only. Scope containment admits a listener
     // tagged with an ancestor to events dispatched to a descendant key, and an
@@ -250,7 +336,7 @@ export async function runResident(
       // builder forty-five calls into a story while its conversation read
       // as idle to the gateway, the chief of staff and the chart, because
       // nothing of a delegate's left this process.
-      const delegated = toolLine(event)
+      const delegated = toolLine(event, limits) ?? toolDoneLine(event)
       if (delegated !== undefined) io.write(delegated)
       return
     }
@@ -258,7 +344,7 @@ export async function runResident(
       io.write({ delta: { kind: 'text', text: event.data.chunk.text } })
       return
     }
-    const call = toolLine(event)
+    const call = toolLine(event, limits) ?? toolDoneLine(event)
     if (call !== undefined) {
       io.write(call)
       return
@@ -267,7 +353,14 @@ export async function runResident(
     if (text !== undefined) io.write(messageLine(text, state.current))
   })
 
-  io.write({ ready: { sessionId: config.sessionId, mode: config.mode, model: selection.model } })
+  // `reports` is what a reader may rely on this process to write. A reader
+  // that sees no `tool_done` here must not wait for one: an older runner
+  // announces a call starting and never its end.
+  io.write({
+    ready: {
+      sessionId: config.sessionId, mode: config.mode, model: selection.model, reports: ['tool_done'],
+    },
+  })
 
   // Taken before the first turn rather than at the loop head, for the reason
   // the interactive driver gives: the iterator attaches its line listener when

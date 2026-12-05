@@ -149,7 +149,7 @@ describe('the resident loop', () => {
       { ...out.io, lines: stdin.lines } as ResidentIo)
 
     expect(out.written[0]?.['ready']).toEqual({
-      sessionId: 'conv-resident-ready', mode: 'create', model: 'test-model',
+      sessionId: 'conv-resident-ready', mode: 'create', model: 'test-model', reports: ['tool_done'],
     })
   })
 
@@ -243,6 +243,50 @@ describe('the resident loop', () => {
 
     expect(kind(out.written, 'tool')).toEqual([{ tool: { id: 'call-a', name: 'bash' } }])
     expect(JSON.stringify(out.written)).not.toContain('hunter2')
+    // And its ending, after the start: a reader that saw only the start
+    // cannot tell a command still running from a model thinking about its
+    // result, and so cannot say which of the two a silent turn waited on.
+    const lines = out.written.filter(line => line['tool'] !== undefined || line['tool_done'] !== undefined)
+    expect(lines.map(line => Object.keys(line)[0])).toEqual(['tool', 'tool_done'])
+    expect(kind(out.written, 'tool_done')).toEqual([{ tool_done: { id: 'call-a' } }])
+  })
+
+  it('names a call by its caption and the shell\'s own limit, never by its command', () => {
+    // Daniel, 2026-12-05, on a stalled turn reported as "ran for 900 seconds
+    // and was stopped": "the most useless non-informative message". What a
+    // turn was stalled on can only be said if the call's line said what it was.
+    const call = {
+      type: 'tool/call',
+      data: {
+        turn: 1, step: 1, callId: 'call-s', name: 'bash',
+        arguments: JSON.stringify({
+          command: 'export KEY=hunter2 && pytest', description: 'Run the whole suite', timeoutMs: 900_000,
+        }),
+      },
+    } as never
+    const asked: unknown[] = []
+    const line = toolLine(call, {
+      // The executor's answer, not the model's wish: it caps what was asked.
+      shellLimitMs: request => { asked.push(request.timeoutMs); return 600_000 },
+    })
+
+    expect(line).toEqual({
+      tool: { id: 'call-s', name: 'bash', description: 'Run the whole suite', limitMs: 600_000 },
+    })
+    expect(asked).toEqual([900_000])
+    expect(JSON.stringify(line)).not.toContain('hunter2')
+  })
+
+  it('gives a background command no limit, since it returns at once', () => {
+    const call = {
+      type: 'tool/call',
+      data: {
+        turn: 1, step: 1, callId: 'call-b', name: 'bash',
+        arguments: JSON.stringify({ command: 'sleep 3600', run_in_background: true }),
+      },
+    } as never
+
+    expect(toolLine(call, { shellLimitMs: () => 120_000 })).toEqual({ tool: { id: 'call-b', name: 'bash' } })
   })
 
   it('announces a delegate\'s tool calls and none of its prose', async () => {
@@ -266,12 +310,22 @@ describe('the resident loop', () => {
     delegate.append('tool/call', {
       turn: 1, step: 1, callId: 'call-d', name: 'bash', arguments: '{"command":"export KEY=hunter2"}',
     })
+    delegate.append('tool/result', {
+      turn: 1,
+      step: 1,
+      message: { role: 'tool', content: [], source: { kind: 'tool', callId: 'call-d' } },
+    }, { surfaceOp: 'append' })
     speakUnprompted(delegate as never, 'the delegate thinking aloud', 2)
     await new Promise(r => setTimeout(r, 5))
     stdin.end()
     await running
 
-    expect(out.written.slice(before)).toEqual([{ tool: { id: 'call-d', name: 'bash' } }])
+    // The call's ending as well as its start: a delegate's command that
+    // finished must not be left looking as though it is still running.
+    expect(out.written.slice(before)).toEqual([
+      { tool: { id: 'call-d', name: 'bash' } },
+      { tool_done: { id: 'call-d' } },
+    ])
   })
 
   it('reports a turn whose tool call was refused under the code that says so', async () => {
