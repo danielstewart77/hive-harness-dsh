@@ -2,5 +2,5 @@
 # side as of the last confirmed-consistent state. Both languages carry equal authority;
 # after editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write .agents/notes/implemented/bug-fix/2026-12-07-resident-call-request-ownership.md
-2026-12-07-resident-call-request-ownership.md: 4d76b1c1da7cf4d0b80898abee5f3a6acd667b20
-2026-12-07-resident-call-request-ownership.zh.md: 54b57c596363e72b63d19a5709cc98fc119d54d5
+2026-12-07-resident-call-request-ownership.md: 4d5148c7e4d8092dcb66fed6a01cfac226a2d474
+2026-12-07-resident-call-request-ownership.zh.md: 1c8fc7358fab641a027d9449bd8216b576cd9602

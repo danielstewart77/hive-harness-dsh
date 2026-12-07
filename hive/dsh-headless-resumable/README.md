@@ -47,6 +47,8 @@ Both drivers emit whole tool start/completion lines only for the owning session.
 
 Resident tool starts capture the request id that admitted their native turn. Matching completions carry that saved outer `id`, separate from the nested call id. Genuine idle native-turn tools carry `unsolicited: true`. Retired turns, unknown calls, wrong-turn completions and duplicate events are suppressed rather than assigned to the next request. Correlation state is retired at native-turn end or request settlement. The paired Hive adapter must preserve request ids and reject stale/unsolicited tool events; this package does not change that receiver.
 
+One-shot correlation belongs to one invocation, including all of its admitted goal rounds. Only calls from newly admitted native turns and their matching turn/step completions emit progress. Resuming a session does not admit old result-content rewrites, unknown completions or duplicate notifications. Native-turn retirement prevents these events from resetting the next invocation's silence clock while preserving legitimate call-id reuse in later steps or rounds.
+
 This output-only policy adds no model prompt, schemas, history tokens or KV Cache overhead. Tool results remain in the original session log.
 
 ## Where it lives
