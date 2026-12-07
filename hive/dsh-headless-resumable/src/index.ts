@@ -434,18 +434,12 @@ export async function run(
     // in-process subagent is created from this agent's context — so without
     // this the delegate's prose streams to the surface in the mind's own voice,
     // interleaved with the mind's and attributed to it.
-    //
-    // A command starting or ending is written whoever's it is, the mind's or
-    // a delegate's. A dispatch that works without speaking writes nothing
-    // else, and a reader stopping turns for silence would otherwise stop a
-    // run forty commands into its work (Daniel, 2026-12-05: "If nothing went
-    // wrong, we should not stop a good run").
+    if (session.id !== agent.session.id) return
     const call = toolLine(event, limits) ?? toolDoneLine(event)
     if (call !== undefined) {
       io.stdout.write(JSON.stringify(call) + '\n')
       return
     }
-    if (session.id !== agent.session.id) return
     const delta = streamDelta(event)
     if (delta !== undefined) {
       reportDelta(io, delta)

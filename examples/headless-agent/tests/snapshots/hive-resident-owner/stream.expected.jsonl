@@ -1,0 +1,7 @@
+{"ready":{"sessionId":"hive-resident-owner-snapshot","mode":"create","model":"hive-owner-replay","reports":["tool_done"]}}
+{"tool":{"id":"first-call","name":"bash","limitMs":4321},"id":"r1"}
+{"tool_done":{"id":"first-call"},"id":"r1"}
+{"sessionId":"hive-resident-owner-snapshot","mode":"create","outcome":"completed","text":"","traffic":{"emitted":1,"answered":1,"succeeded":1,"failed":0,"unanswered":0,"failuresByCode":{},"callsByTool":{"bash":1},"unservedCalls":[]},"turns":1,"id":"r1"}
+{"tool":{"id":"second-call","name":"bash","limitMs":4321},"id":"r2"}
+{"tool_done":{"id":"second-call"},"id":"r2"}
+{"sessionId":"hive-resident-owner-snapshot","mode":"create","outcome":"completed","text":"","traffic":{"emitted":1,"answered":2,"succeeded":2,"failed":0,"unanswered":0,"failuresByCode":{},"callsByTool":{"bash":1},"unservedCalls":[]},"turns":1,"id":"r2"}

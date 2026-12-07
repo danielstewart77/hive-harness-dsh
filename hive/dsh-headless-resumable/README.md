@@ -1,5 +1,7 @@
 # `@hive/dsh-headless-resumable`
 
+English | [中文](README.zh.md)
+
 A one-shot `dsh` surface that runs a turn in a conversation **it did not mint**.
 
 The hive's one invariant is that hive-comms mints the conversation id when it
@@ -39,6 +41,14 @@ was a surface exposing them. This is that surface, and nothing else.
   `goal: {objective, roundsLeft}`, and the hive carries the goal onto the fresh
   conversation. The harness never rotates by itself.
 
+## Tool progress ownership
+
+Both drivers emit whole tool start/completion lines only for the owning session. The shared `toolLine`/`toolDoneLine` serializers preserve call ids and tool names and omit data-bearing arguments, commands, captions and results. Shell `limitMs` uses the installed executor's effective defaults/caps; unknown limits and background starts do not claim deadline protection. Identity fields are not a universal secret scrub.
+
+Resident tool starts capture the request id that admitted their native turn. Matching completions carry that saved outer `id`, separate from the nested call id. Genuine idle native-turn tools carry `unsolicited: true`. Retired turns, unknown calls, wrong-turn completions and duplicate events are suppressed rather than assigned to the next request. Correlation state is retired at native-turn end or request settlement. The paired Hive adapter must preserve request ids and reject stale/unsolicited tool events; this package does not change that receiver.
+
+This output-only policy adds no model prompt, schemas, history tokens or KV Cache overhead. Tool results remain in the original session log.
+
 ## Where it lives
 
 In the tree, at `hive/dsh-headless-resumable`, a workspace member named in
@@ -56,10 +66,7 @@ the preview itself. The tree here is the working copy.
 ../../node_modules/.bin/vitest run
 ```
 
-Fourteen, over the real `SessionStore` and `AgentRegistry` with a scripted agent
-factory, as upstream's own bundle tests do. `corepack pnpm vitest` does not work
-here — pnpm's pre-run dependency check shells out to a `pnpm` on `PATH`, which
-corepack does not install.
+Tests run over the real `SessionStore` and `AgentRegistry` with a scripted agent factory. Focused ownership regressions include late old-call results during a second request, duplicate/unknown calls, idle unsolicited tools, child isolation and effective shell limits. Keyless assembled snapshots exercise the real Loader/process output.
 
 ## The command-line proof
 

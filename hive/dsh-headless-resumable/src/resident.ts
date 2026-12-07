@@ -146,9 +146,6 @@ export function completedMessage(event: SessionEvent): string | undefined {
   return text === '' ? undefined : text
 }
 
-/** How much of a call's caption goes on its line. */
-const CAPTION_LIMIT = 160
-
 /** The tools whose commands the mounted shell executor runs. */
 const SHELL_TOOLS: ReadonlySet<string> = new Set(['bash', 'pwsh'])
 
@@ -173,13 +170,13 @@ export interface CallLimits {
  * is the evidence that the turn is moving. It names the call and the tool,
  * and never the arguments: they are where a command carries a credential.
  *
- * Two things ride beside the name when the call has them, because a turn
- * stopped for stalling has to say what it was stalled on (Daniel, 2026-12-05:
- * "ran for 900 seconds and was stopped" is "the most useless non-informative
- * message"). `description` is the call's own caption - narration the model
- * wrote for a surface to show, cut short. `limitMs` is how long the shell
- * will let a foreground command run, so a reader can tell a long command from
- * a stuck one. A background command returns at once and carries no limit.
+ * `limitMs` is the mounted executor's effective foreground timeout, including
+ * its default and cap. Background starts carry no limit. Model captions are
+ * excluded along with commands, arguments and results; identity and vetted
+ * timing are the only outward fields.
+ * @param event - the owning session's whole event.
+ * @param limits - the installed executor's effective timeout resolver.
+ * @returns a tool-start line, or undefined for non-call events.
  */
 export function toolLine(event: SessionEvent, limits: CallLimits = {}): Record<string, unknown> | undefined {
   if (event.type !== 'tool/call') return undefined
@@ -191,10 +188,6 @@ export function toolLine(event: SessionEvent, limits: CallLimits = {}): Record<s
   } catch {
     // A call whose arguments do not parse is still a call that started.
   }
-  const caption = typeof args.description === 'string' ? args.description.trim() : ''
-  // Cut by character, not by code unit: half an emoji is a lone surrogate, and
-  // the first strict encoder it meets refuses it on the path reporting a stall.
-  if (caption !== '') call.description = Array.from(caption).slice(0, CAPTION_LIMIT).join('')
   // Only the tools the shell executor runs. Another tool with a `command`
   // argument is not held to the shell's limit, and saying it is would hold a
   // reader's stall check open for a limit nothing enforces.
@@ -220,6 +213,7 @@ export function toolLine(event: SessionEvent, limits: CallLimits = {}): Record<s
  * Asked per call rather than read once: the executor is a service, and one
  * remounted with another configuration answers with the limit it now holds.
  * @param ctx - the agent's context, where the executor is mounted if any is.
+ * @returns a per-call resolver, supplying undefined when no executor resolves it.
  */
 export function shellLimits(ctx: Context): CallLimits {
   return {
@@ -238,6 +232,8 @@ export function shellLimits(ctx: Context): CallLimits {
  * start cannot tell a command still running from a model thinking about its
  * result, and so cannot say which of the two a silent turn was waiting on.
  * It carries the call's id and nothing of what the call returned.
+ * @param event - the owning session's whole event.
+ * @returns a completion line, or undefined without a tool-result identity.
  */
 export function toolDoneLine(event: SessionEvent): Record<string, unknown> | undefined {
   if (event.type !== 'tool/result') return undefined
@@ -320,6 +316,14 @@ export async function runResident(
   // state a settled background job speaks into, and the only thing that tells
   // those words apart from an answer somebody is waiting for.
   const state: { current: string | undefined } = { current: undefined }
+  // A call retains the request that admitted its native turn, never whichever
+  // request happens to be waiting when its result is published.
+  let activeTurn: { turn: number; step: number; id: string | undefined } | undefined
+  let lastTurn = 0
+  for (const event of agent.session.events) {
+    if (event.type === 'turn/start') lastTurn = Math.max(lastTurn, event.data.turn)
+  }
+  const callOwners = new Map<string, { turn: number; step: number; id: string | undefined; done: boolean }>()
 
   // Taken once, before any turn, and never dropped. A per-turn subscription
   // would be deaf in exactly the window this driver exists to cover.
@@ -330,23 +334,46 @@ export async function runResident(
     // tagged with an ancestor to events dispatched to a descendant key, and an
     // in-process subagent is created from this agent's context — so without
     // this a delegate's prose streams out in the mind's own voice.
-    if (session.id !== agent.session.id) {
-      // Its tool calls are announced all the same. They are the only sign
-      // that a mind waiting on a delegate is working: Daniel, 2026-11-25, a
-      // builder forty-five calls into a story while its conversation read
-      // as idle to the gateway, the chief of staff and the chart, because
-      // nothing of a delegate's left this process.
-      const delegated = toolLine(event, limits) ?? toolDoneLine(event)
-      if (delegated !== undefined) io.write(delegated)
+    if (session.id !== agent.session.id) return
+    if (event.type === 'turn/start') {
+      if (event.data.turn <= lastTurn) return
+      lastTurn = event.data.turn
+      activeTurn = { turn: event.data.turn, step: 0, id: state.current }
+      callOwners.clear()
+      return
+    }
+    if (event.type === 'step/start') {
+      if (activeTurn?.turn === event.data.turn) activeTurn.step = Math.max(activeTurn.step, event.data.step)
+      return
+    }
+    if (event.type === 'turn/end') {
+      if (activeTurn?.turn === event.data.turn) {
+        activeTurn = undefined
+        callOwners.clear()
+      }
       return
     }
     if (event.type === 'assistant/chunk' && event.data.chunk.type === 'text-delta') {
       io.write({ delta: { kind: 'text', text: event.data.chunk.text } })
       return
     }
-    const call = toolLine(event, limits) ?? toolDoneLine(event)
-    if (call !== undefined) {
-      io.write(call)
+    if (event.type === 'tool/call') {
+      if (activeTurn?.turn !== event.data.turn || event.data.step < activeTurn.step
+          || callOwners.get(event.data.callId)?.step === event.data.step) return
+      activeTurn.step = event.data.step
+      const owner = { ...activeTurn, done: false }
+      callOwners.set(event.data.callId, owner)
+      const call = toolLine(event, limits)
+      io.write({ ...call, ...(owner.id === undefined ? { unsolicited: true } : { id: owner.id }) })
+      return
+    }
+    if (event.type === 'tool/result') {
+      const callId = event.data.message.source.callId
+      const owner = callOwners.get(callId)
+      if (owner === undefined || owner.done || owner.turn !== event.data.turn || owner.step !== event.data.step) return
+      owner.done = true
+      const done = toolDoneLine(event)
+      io.write({ ...done, ...(owner.id === undefined ? { unsolicited: true } : { id: owner.id }) })
       return
     }
     const text = completedMessage(event)
@@ -420,6 +447,10 @@ export async function runResident(
         // Cleared after the report, so a job settling during the turn is
         // framed as part of it, and one settling after is not.
         state.current = undefined
+        if (activeTurn?.id === parsed.id) {
+          activeTurn = undefined
+          callOwners.clear()
+        }
       }
     }
   } finally {

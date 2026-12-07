@@ -1,0 +1,35 @@
+- id: replay
+  name: './hive-resident-owner-llm.ts'
+
+- id: base
+  name: '@deepseek-ai/cordis-plugin-include'
+  config:
+    path: ../../cordis.yml
+    patches:
+      - id: llm-deepseek
+        disabled: true
+      - id: bash
+        config:
+          timeoutMs: 4321
+      - id: agent-spine
+        config:
+          agents: []
+          workspaceContext: false
+          dshHome: './.dsh-home'
+          skills:
+            filesystem:
+              agentsHome: './.agents-home'
+          persona: 'Keyless Hive resident ownership replay.'
+
+- id: default-model
+  name: '@deepseek-ai/dsh-agent-default-model'
+  config:
+    provider: hive-owner-replay
+    model: hive-owner-replay
+
+- id: hive-runner
+  name: '../../../../hive/dsh-headless-resumable/src/index.ts'
+  config:
+    sessionId: hive-resident-owner-snapshot
+    mode: create
+    resident: true
