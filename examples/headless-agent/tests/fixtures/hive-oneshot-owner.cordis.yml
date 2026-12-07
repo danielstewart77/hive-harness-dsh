@@ -21,8 +21,9 @@
               agentsHome: './.agents-home'
           persona: 'Keyless Hive one-shot ownership replay.'
 
+# Source-mode fixture; built acceptance loads the published JavaScript entry.
 - id: default-model
-  name: '@deepseek-ai/dsh-agent-default-model'
+  name: '../../../../packages/core/agent-default-model/src/index.ts'
   config:
     provider: hive-oneshot-replay
     model: hive-oneshot-replay
