@@ -75,6 +75,9 @@ export interface StreamDelta {
   text: string
 }
 
+const UNSAVED = 'This turn ran, and saving it to the conversation failed, so some or all of it may be '
+  + 'missing from the stored conversation that the next turn continues from.'
+
 /**
  * The error a report carries for a turn that ran and could not be saved.
  *
@@ -91,7 +94,7 @@ export interface StreamDelta {
  * @param cause - what the final save rejected with.
  * @returns the code and message for the report's `error`.
  */
-export function unsavedTurn(cause: unknown): { code: string; message: string } {
+export function unsavedTurn(cause: unknown): { code: string; message: string; detail: string } {
   const own = (cause as { code?: unknown } | null)?.code
   const inner = cause instanceof AggregateError
     ? cause.errors.map(error => (error instanceof Error ? error.message : String(error))).join('; ')
@@ -99,8 +102,8 @@ export function unsavedTurn(cause: unknown): { code: string; message: string } {
   const detail = (cause instanceof Error ? cause.message : String(cause)) + (inner === '' ? '' : ` (${inner})`)
   return {
     code: typeof own === 'string' && own !== '' ? own : 'TURN_NOT_SAVED',
-    message: 'This turn ran, and saving it to the conversation failed, so some or all of it may be '
-      + `missing from the stored conversation that the next turn continues from. ${detail}`,
+    message: `${UNSAVED} ${detail}`,
+    detail,
   }
 }
 
@@ -109,18 +112,26 @@ export function unsavedTurn(cause: unknown): { code: string; message: string } {
  *
  * A turn that already ended in an error of its own keeps that error's code,
  * since that is what stopped it, and gains the save failure in its message:
- * neither is dropped for the other.
+ * neither is dropped for the other. A turn stopped by the very fault that
+ * then failed its save (a competing writer refuses the turn's first write
+ * and its last alike) says so once, not twice.
  * @param own - the turn's own error, when it had one.
  * @param unsaved - the failed save, when there was one.
  * @returns the report's `error` field, or nothing.
  */
 export function withUnsaved(
   own: { code: string; message: string } | undefined,
-  unsaved: { code: string; message: string } | undefined,
+  unsaved: { code: string; message: string; detail: string } | undefined,
 ): { error?: { code: string; message: string } } {
   if (unsaved === undefined) return own === undefined ? {} : { error: own }
-  if (own === undefined) return { error: unsaved }
-  return { error: { code: own.code, message: `${own.message} Also (${unsaved.code}): ${unsaved.message}` } }
+  if (own === undefined) return { error: { code: unsaved.code, message: unsaved.message } }
+  const same = own.message.includes(unsaved.detail)
+  return {
+    error: {
+      code: own.code,
+      message: `${own.message} Also (${unsaved.code}): ${same ? UNSAVED : unsaved.message}`,
+    },
+  }
 }
 
 /** The last non-empty assistant text, the turn-end reason, and the turn count. */

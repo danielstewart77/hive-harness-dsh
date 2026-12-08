@@ -16,17 +16,25 @@ function pipe(): {
   lines: AsyncIterable<string>
   push(line: string): void
   end(): void
+  /** Whether the reader let go of the stream, by reading it to its end or by closing it. */
+  released(): boolean
 } {
   const queued: string[] = []
   let wake: (() => void) | undefined
   let done = false
+  let released = false
   return {
+    released: () => released,
     lines: {
       async *[Symbol.asyncIterator]() {
-        for (;;) {
-          while (queued.length > 0) yield queued.shift() as string
-          if (done) return
-          await new Promise<void>((resolve) => { wake = resolve })
+        try {
+          for (;;) {
+            while (queued.length > 0) yield queued.shift() as string
+            if (done) return
+            await new Promise<void>((resolve) => { wake = resolve })
+          }
+        } finally {
+          released = true
         }
       },
     },
@@ -422,7 +430,8 @@ describe('the resident loop', () => {
     stdin.push('{"id":"t1","turn":"first"}')
     stdin.push('{"id":"t2","turn":"second"}')
     stdin.push('{"id":"t3","turn":"third"}')
-    stdin.end()
+    // Never ended: the adapter holds the pipe open for as long as it believes
+    // the process is alive, and a process still reading it never exits.
 
     await runResident(harness.ctx, { sessionId: 'conv-resident-unsaved', mode: 'create' },
       { ...out.io, lines: stdin.lines } as ResidentIo)
@@ -434,6 +443,7 @@ describe('the resident loop', () => {
     expect((second?.['error'] as { message: string }).message).toMatch(/saving it to the conversation failed/)
     expect(rest).toEqual([])
     expect(out.code()).toBe(1)
+    expect(stdin.released()).toBe(true)
   })
 
   it('refuses a malformed line and goes on answering the next turn', async () => {

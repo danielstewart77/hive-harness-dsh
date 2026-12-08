@@ -89,7 +89,15 @@ export function stdioIo(exit: (code: number) => void): ResidentIo {
     lines: rl,
     write: (value) => { process.stdout.write(JSON.stringify(value) + '\n') },
     error: (text) => { process.stderr.write(text) },
-    exit,
+    // The launcher's exit lets the process end by itself once nothing is left
+    // to do, and an open stdin is something left to do. A runner that stops
+    // while the adapter still holds the pipe open would otherwise stay alive
+    // for ever, answering nothing, with the adapter still writing turns to it.
+    exit: (code) => {
+      rl.close()
+      process.stdin.pause()
+      exit(code)
+    },
   }
 }
 
@@ -457,7 +465,7 @@ export async function runResident(
         // in memory may no longer be the stored conversation, and every later
         // turn would be built on it and could be refused the same way. The adapter
         // starts a fresh process on the stored conversation for the next one.
-        let unsaved: { code: string; message: string } | undefined
+        let unsaved: ReturnType<typeof unsavedTurn> | undefined
         try {
           await sessions.flush(agent.session)
         } catch (cause) {
@@ -504,6 +512,9 @@ export async function runResident(
     }
   } finally {
     stopStreaming()
+    // Let go of the request stream. It has already ended unless the loop was
+    // left early, and then it has not: the adapter still holds it open.
+    await lines.return?.()
   }
   io.exit(stoppedUnsaved ? 1 : 0)
 }
