@@ -403,6 +403,39 @@ describe('the resident loop', () => {
     expect(reports(out.written)[0]?.['outcome']).toBe('completed')
   })
 
+  it('reports a turn whose save was refused with its words and the store\'s code, then stops', async () => {
+    // Another process wrote to this conversation first, so the store refuses
+    // the second turn's save. The turn still ran: its report carries what was
+    // said and why it was not kept, and the process ends rather than answer a
+    // third turn from a conversation that is no longer the stored one.
+    const harness = await bench()
+    let saves = 0
+    harness.ctx.on('session/flush', () => {
+      saves += 1
+      if (saves === 2) {
+        throw Object.assign(new Error('SESSION_WRITER_CONFLICT: the durable history differs'),
+          { code: 'SESSION_WRITER_CONFLICT' })
+      }
+    })
+    const out = capture()
+    const stdin = pipe()
+    stdin.push('{"id":"t1","turn":"first"}')
+    stdin.push('{"id":"t2","turn":"second"}')
+    stdin.push('{"id":"t3","turn":"third"}')
+    stdin.end()
+
+    await runResident(harness.ctx, { sessionId: 'conv-resident-unsaved', mode: 'create' },
+      { ...out.io, lines: stdin.lines } as ResidentIo)
+
+    const [first, second, ...rest] = reports(out.written)
+    expect(first?.['outcome']).toBe('completed')
+    expect(second).toMatchObject({ id: 't2', outcome: 'error', text: 'answer 2' })
+    expect((second?.['error'] as { code: string }).code).toBe('SESSION_WRITER_CONFLICT')
+    expect((second?.['error'] as { message: string }).message).toMatch(/saving it to the conversation failed/)
+    expect(rest).toEqual([])
+    expect(out.code()).toBe(1)
+  })
+
   it('refuses a malformed line and goes on answering the next turn', async () => {
     const harness = await bench()
     const out = capture()

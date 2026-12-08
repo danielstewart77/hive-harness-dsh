@@ -1,0 +1,8 @@
+# An independent Loader tree owns its own coordinator over the same private test root.
+- id: sessions
+  name: '@deepseek-ai/dsh-session'
+- id: persistence
+  name: '@deepseek-ai/dsh-session-persistence-jsonl'
+  config:
+    root: './.sessions'
+    compression: none

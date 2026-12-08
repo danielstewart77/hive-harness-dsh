@@ -101,6 +101,46 @@ describe('a turn in a conversation the hive minted', () => {
     await test.ctx.fiber.dispose()
   })
 
+  it('reports a turn whose save was refused with its words and the store\'s code', async () => {
+    // The store refuses the save, as it does when another process wrote to
+    // the conversation first. The turn ran, so the report still carries what
+    // was said, and says under the store's own code that it was not kept.
+    const test = await bench()
+    test.ctx.on('session/flush', () => {
+      throw Object.assign(new Error('SESSION_WRITER_CONFLICT: the durable history differs'),
+        { code: 'SESSION_WRITER_CONFLICT' })
+    })
+
+    const { code, report } = await test.run({ task: 'build it', sessionId: 'conv-unsaved', mode: 'create' })
+
+    expect(report).toMatchObject({ outcome: 'error', text: 'answer 1' })
+    expect(report.error?.code).toBe('SESSION_WRITER_CONFLICT')
+    expect(report.error?.message).toMatch(/saving it to the conversation failed/)
+    expect(code).toBe(1)
+    await test.ctx.fiber.dispose()
+  })
+
+  it('keeps a failed turn\'s own error code when its save fails as well, and names both', async () => {
+    const test = await bench((session, message, turn) => {
+      session.append('turn/start', { turn })
+      session.append('user/message', message, { surfaceOp: 'append' })
+      session.append('turn/end', {
+        turn,
+        reason: { kind: 'error', error: { code: 'SERVER', message: 'provider unavailable' } },
+      })
+    })
+    test.ctx.on('session/flush', () => {
+      throw Object.assign(new Error('the durable history differs'), { code: 'SESSION_WRITER_CONFLICT' })
+    })
+
+    const { report } = await test.run({ task: 'build it', sessionId: 'conv-unsaved-failed', mode: 'create' })
+
+    expect(report.outcome).toBe('error')
+    expect(report.error?.code).toBe('SERVER')
+    expect(report.error?.message).toMatch(/provider unavailable.*SESSION_WRITER_CONFLICT.*the durable history differs/s)
+    await test.ctx.fiber.dispose()
+  })
+
   it('reports a failed turn with the error the harness itself recorded', async () => {
     const test = await bench((session, message, turn) => {
       session.append('turn/start', { turn })

@@ -41,7 +41,7 @@ import type {} from '@deepseek-ai/cordis-plugin-loader'
 
 import type { SessionMode } from './startup.ts'
 import { toolTraffic, NO_TRAFFIC, watchForFailedCall } from './traffic.ts'
-import { summarize } from './turn.ts'
+import { summarize, unsavedTurn, withUnsaved } from './turn.ts'
 import type { TurnReport } from './turn.ts'
 
 /** Identity for a resident process. The task is not here: turns arrive later. */
@@ -428,6 +428,7 @@ export async function runResident(
   // the interactive driver gives: the iterator attaches its line listener when
   // it is created, and a request written before that is dropped.
   const lines = io.lines[Symbol.asyncIterator]()
+  let stoppedUnsaved = false
   try {
     for (let next = await lines.next(); next.done !== true; next = await lines.next()) {
       const parsed = parseTurnRequest(next.value)
@@ -451,32 +452,45 @@ export async function runResident(
           ? agent.whenIdle()
           : Promise.race([agent.whenIdle(), watch.settled]))
         watch?.stop()
-        await sessions.flush(agent.session)
+        // A save that fails is reported as this turn's outcome, with the
+        // words the turn produced, and then the process stops: what it holds
+        // in memory may no longer be the stored conversation, and every later
+        // turn would be built on it and could be refused the same way. The adapter
+        // starts a fresh process on the stored conversation for the next one.
+        let unsaved: { code: string; message: string } | undefined
+        try {
+          await sessions.flush(agent.session)
+        } catch (cause) {
+          unsaved = unsavedTurn(cause)
+          io.error(`dsh-hive: ${unsaved.code}: ${unsaved.message}\n`)
+        }
         const sofar = summarize(agent.session.events, firstSeq)
         const refusal = watch?.check()
         io.write({
           sessionId: config.sessionId,
           mode: config.mode,
-          outcome: sofar.reason?.kind ?? 'unknown',
+          outcome: unsaved !== undefined ? 'error' : sofar.reason?.kind ?? 'unknown',
           text: sofar.text,
           traffic: toolTraffic(agent.session.events, firstSeq),
           turns: sofar.turns,
           id: parsed.id,
-          ...(refusal === undefined
+          ...withUnsaved(refusal === undefined
             ? sofar.reason?.kind === 'error'
-              ? { error: { code: sofar.reason.error.code, message: sofar.reason.error.message } }
-              : {}
+              ? { code: sofar.reason.error.code, message: sofar.reason.error.message }
+              : undefined
             : {
-              error: {
-                code: 'STOPPED_ON_FAILED_CALL',
-                // The call as the model spelled it, which side turned it away,
-                // and what it said. That is the whole input to the fix, so none
-                // of it is dropped.
-                message: `${refusal.name}(${refusal.parameters.join(', ')}) failed at the `
-                  + `${refusal.origin} with ${refusal.code} (${refusal.errorName}): ${refusal.message}`,
-              },
-            }),
+              code: 'STOPPED_ON_FAILED_CALL',
+              // The call as the model spelled it, which side turned it away,
+              // and what it said. That is the whole input to the fix, so none
+              // of it is dropped.
+              message: `${refusal.name}(${refusal.parameters.join(', ')}) failed at the `
+                + `${refusal.origin} with ${refusal.code} (${refusal.errorName}): ${refusal.message}`,
+            }, unsaved),
         } satisfies TurnReport)
+        if (unsaved !== undefined) {
+          stoppedUnsaved = true
+          break
+        }
       } finally {
         watch?.stop()
         // Cleared after the report, so a job settling during the turn is
@@ -491,5 +505,5 @@ export async function runResident(
   } finally {
     stopStreaming()
   }
-  io.exit(0)
+  io.exit(stoppedUnsaved ? 1 : 0)
 }

@@ -396,6 +396,48 @@ describe('PersistenceCoordinator bounded writes', () => {
   })
 })
 
+describe('PersistenceCoordinator large committed batches', () => {
+  it('commits 200000 supported events and hands the backend the same history array, extended, on the next append', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SessionStore)
+    const controlled = new ControlledBackend()
+    const backend: PersistenceBackend<never> = controlled
+    const appendBatch = vi.spyOn(backend, 'appendBatch')
+    let coordinator!: PersistenceCoordinator<never>
+    await ctx.plugin(Object.assign((inner: Context) => {
+      coordinator = new PersistenceCoordinator(inner, backend)
+    }, { inject: ['sessions'] }))
+    const header = meta('large-committed-prefix')
+    const batch = Array.from({ length: 200_000 }, (_, seq): SessionEvent => seq % 2 === 0
+      ? { type: 'turn/start', seq, time: seq + 1, data: { turn: seq / 2 + 1 } }
+      : {
+        type: 'turn/end', seq, time: seq + 1,
+        data: { turn: (seq + 1) / 2, reason: { kind: 'completed' } },
+      })
+    try {
+      await coordinator.create(header)
+      await expect(coordinator.append(header.id, batch)).resolves.toBeUndefined()
+      expect(controlled.store.get(header.id)?.events).toHaveLength(batch.length)
+      const next: SessionEvent = {
+        type: 'turn/start', seq: batch.length, time: batch.length + 1, data: { turn: 100_001 },
+      }
+      await expect(coordinator.append(header.id, [next])).resolves.toBeUndefined()
+      expect(appendBatch).toHaveBeenCalledTimes(2)
+      expect(appendBatch.mock.calls[1]?.[2]).toBe(true)
+      // One array for the session's life, extended in place with what was
+      // committed: a backend recognises it by identity and does not read the
+      // whole log back to compare it again.
+      expect(appendBatch.mock.calls[1]?.[3]).toBe(appendBatch.mock.calls[0]?.[3])
+      expect(appendBatch.mock.calls[1]?.[3]).toEqual([...batch, next])
+      expect(controlled.store.get(header.id)?.events.at(-1)).toEqual(next)
+      expect(controlled.store.get(header.id)?.events).toHaveLength(batch.length + 1)
+    } finally {
+      appendBatch.mockRestore()
+      await ctx.fiber.dispose()
+    }
+  })
+})
+
 describe('PersistenceCoordinator stored identity', () => {
   it('rejects a mismatched backend header before repair or state publication', async () => {
     const ctx = new Context()

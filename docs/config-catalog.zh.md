@@ -363,10 +363,21 @@ export interface Config {
   maxSpillBytes?: number
   /** Grace period for kill escalation and inherited pipes; at most `MAX_TIMER_DELAY_MS`. */
   graceMs?: number
+  /**
+   * Variables every command is handed over the subprocess runtime's scrubbed
+   * base, beneath the terminal overrides and the caller's own entries. Every
+   * child of this harness starts without credential-shaped names
+   * (KEY/TOKEN/SECRET/PASSWORD), so a command that authenticates to anything
+   * has its credential only when this names it. `DSH_*` names are dropped:
+   * managed facts reach a command only through the trusted `dshEnv` snapshot.
+   * Composition-only — it is not part of the `shell` settings section, so a
+   * settings document neither shows nor replaces it.
+   */
+  env?: Record<string, string>
 }
 ```
 
-来源：[`packages/shell/bash-local/src/index.ts:41`](../packages/shell/bash-local/src/index.ts)
+来源：[`packages/shell/bash-local/src/index.ts:42`](../packages/shell/bash-local/src/index.ts)
 
 <a id="deepseek-aidsh-bash-sandbox"></a>
 
@@ -662,7 +673,7 @@ export interface Config {
 
 ## `@deepseek-ai/dsh-hooks-claude-code`
 
-需要：`bash`
+需要：`shell`
 
 ```ts config-catalog
 /** Plugin config: where the CC hook config lives + substitution roots. */
@@ -691,16 +702,24 @@ export interface Config {
   defaultTimeoutMs?: number
   /** Character cap for the `hook/result` event's persisted stderr summary. */
   stderrSummaryMaxChars?: number
+  /**
+   * Variables every hook process is handed, over the subprocess runtime's scrubbed base.
+   * Claude Code's hooks inherit its whole environment; every child of this harness starts
+   * without the credential-shaped names (KEY/TOKEN/SECRET/PASSWORD), so a hook that
+   * authenticates to anything has its credential only when this names it.
+   * `CLAUDE_PROJECT_DIR` is set over these.
+   */
+  env?: Record<string, string>
 }
 ```
 
-来源：[`packages/hooks/hooks-claude-code/src/index.ts:45`](../packages/hooks/hooks-claude-code/src/index.ts)
+来源：[`packages/hooks/hooks-claude-code/src/index.ts:48`](../packages/hooks/hooks-claude-code/src/index.ts)
 
 <a id="deepseek-aidsh-hooks-codex"></a>
 
 ## `@deepseek-ai/dsh-hooks-codex`
 
-需要：`bash`
+需要：`shell`
 
 ```ts config-catalog
 /** Plugin config: where the Codex hooks.json lives + the model name for payloads. */
@@ -1402,10 +1421,21 @@ export interface Config {
    * PowerShell 5.1), falling back to a bare `pwsh` resolved through PATH.
    */
   pwshPath?: string
+  /**
+   * Variables every command is handed over the subprocess runtime's scrubbed
+   * base, beneath the terminal overrides and the caller's own entries. Every
+   * child of this harness starts without credential-shaped names
+   * (KEY/TOKEN/SECRET/PASSWORD), so a command that authenticates to anything
+   * has its credential only when this names it. `DSH_*` names are dropped:
+   * managed facts reach a command only through the trusted `dshEnv` snapshot.
+   * Composition-only — it is not part of the `shell` settings section, so a
+   * settings document neither shows nor replaces it.
+   */
+  env?: Record<string, string>
 }
 ```
 
-来源：[`packages/shell/pwsh-local/src/index.ts:58`](../packages/shell/pwsh-local/src/index.ts)
+来源：[`packages/shell/pwsh-local/src/index.ts:60`](../packages/shell/pwsh-local/src/index.ts)
 
 <a id="deepseek-aidsh-pwsh-sandbox"></a>
 
@@ -1583,7 +1613,7 @@ export interface Config {
 export type JsonlCompression = 'zstd' | 'none'
 ```
 
-来源：[`packages/session/session-persistence-jsonl/src/index.ts:60`](../packages/session/session-persistence-jsonl/src/index.ts)
+来源：[`packages/session/session-persistence-jsonl/src/index.ts:64`](../packages/session/session-persistence-jsonl/src/index.ts)
 
 <a id="deepseek-aidsh-session-persistence-sqlite"></a>
 
@@ -1628,7 +1658,7 @@ export interface Config {
 export type JournalMode = 'wal' | 'delete' | 'truncate' | 'persist'
 ```
 
-来源：[`packages/session/session-persistence-sqlite/src/index.ts:70`](../packages/session/session-persistence-sqlite/src/index.ts)
+来源：[`packages/session/session-persistence-sqlite/src/index.ts:71`](../packages/session/session-persistence-sqlite/src/index.ts)
 
 <a id="deepseek-aidsh-session-projection-cache"></a>
 

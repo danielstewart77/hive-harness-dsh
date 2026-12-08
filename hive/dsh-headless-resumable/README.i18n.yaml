@@ -2,5 +2,5 @@
 # side as of the last confirmed-consistent state. Both languages carry equal authority;
 # after editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write hive/dsh-headless-resumable/README.md
-README.md: bd7296a0027b803c1c90d6c7acacc6b001415218
-README.zh.md: f7a4349eee4911028f918de40ebceb40dc7136d0
+README.md: 49aad4f610208953bed7194c5284e08930261a5e
+README.zh.md: bb595a19c51fb6f33d5ac5fbf76b3eba36e25ae1

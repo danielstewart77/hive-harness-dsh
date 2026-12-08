@@ -179,18 +179,43 @@ export interface PersistenceBackend<TornMarker = unknown> {
    * Durably append a CONTIGUOUS batch, lazily materializing the session first
    * when `!isMaterialized`. The materialize-write and the first event batch MUST
    * commit ATOMICALLY (a crash between them must not leave a materialized-but-
-   * empty session). Returns once the batch is durable.
+   * empty session). Returns once the batch is durable. Before any write, compare
+   * `expectedHistory` with the complete raw stored history inside mutation exclusion;
+   * a different history must reject with SESSION_WRITER_CONFLICT without changing storage.
+   * The coordinator passes the same array on every call and appends `events` to it
+   * once the call resolves, so a backend may remember, by that array's identity and
+   * length, that it already equalled the stored history at a given storage revision,
+   * and skip the comparison while the revision has not moved. Nothing else may be
+   * assumed of the array: a caller that passes a different one is compared in full.
+   * @param meta - session header to persist.
+   * @param events - contiguous new events.
+   * @param isMaterialized - whether this coordinator already committed an artifact.
+   * @param expectedHistory - this coordinator's detached raw committed prefix, not a backend-global head.
    */
-  appendBatch(meta: SessionHeader, events: readonly SessionEvent[], isMaterialized: boolean): Promise<void>
+  appendBatch(
+    meta: SessionHeader, events: readonly SessionEvent[],
+    isMaterialized: boolean, expectedHistory: readonly SessionEvent[],
+  ): Promise<void>
 
   /**
    * Make a crash repair durable: truncate the torn tail (iff
    * `tornMarker !== undefined`) and append `closers` (iff any). NOT required to
    * be atomic — a file backend may truncate-then-append in two fsync'd steps.
    * Used by load (truncate + synthetic closers) and by live-adoption (truncate
-   * only, `closers = []`).
+   * only, `closers = []`). The expected revision identifies the prepared bytes;
+   * backends must compare it inside their mutation exclusion before deleting any
+   * tail or appending closers, rejecting a stale source without changing storage.
+   * @param meta - validated session header.
+   * @param tornMarker - physical tail recovered from the prepared source.
+   * @param closers - synthetic events derived from that source.
+   * @param expectedRevision - exact revision observed during preparation.
    */
-  commitRepair(meta: SessionHeader, tornMarker: TornMarker | undefined, closers: readonly SessionEvent[]): Promise<void>
+  commitRepair(
+    meta: SessionHeader,
+    tornMarker: TornMarker | undefined,
+    closers: readonly SessionEvent[],
+    expectedRevision: SessionPersistenceRevision,
+  ): Promise<void>
 
   /**
    * List all stored (materialized) sessions' metadata.
@@ -216,6 +241,8 @@ export interface PersistenceBackend<TornMarker = unknown> {
 
 /** Per-session write state held by the coordinator's in-memory bookkeeping. */
 interface SessionState {
+  /** Exact raw committed events, independent of normalized live Session seeds. */
+  expectedHistory: SessionEvent[]
   meta: SessionHeader
   /** The next seq the backend expects to append (the stored log length). */
   cursor: number
@@ -242,6 +269,7 @@ interface LiveSessionState {
 
 /** One validated cold source and the exact unpublished Session built from it. */
 interface PreparedSessionSource<TornMarker> {
+  readonly expectedHistory: SessionEvent[]
   readonly inspection: SessionInspection
   readonly session: Session
   readonly revision: SessionPersistenceRevision
@@ -654,7 +682,7 @@ export class PersistenceCoordinator<TornMarker = unknown> {
       throw new Error(`session "${meta.id}" already has a persisted log on disk; load/resume it instead of creating`)
     }
     // Pure lazy: record intent only. No artifact until the first append.
-    this.states.set(meta.id, { meta, cursor: 0, materialized: false })
+    this.states.set(meta.id, { meta, cursor: 0, materialized: false, expectedHistory: [] })
   }
 
   // `async` so synchronous materialization failures below reject (not throw) per
@@ -701,7 +729,13 @@ export class PersistenceCoordinator<TornMarker = unknown> {
       }
     }
 
-    await this.backend.appendBatch(state.meta, events, state.materialized)
+    await this.backend.appendBatch(state.meta, events, state.materialized, state.expectedHistory)
+    // Extended in place, and only once the batch is durable. A backend may
+    // remember that this very array equalled the stored history and skip
+    // reading the whole log back on the next append; a fresh array here would
+    // cost every append a full read and compare. A loop, because a batch can
+    // be larger than an argument list.
+    for (const event of events) state.expectedHistory.push(event)
     // The durable write is the transaction: mark materialized + advance the
     // cursor as soon as it commits (uniform across backends).
     state.materialized = true
@@ -896,6 +930,7 @@ export class PersistenceCoordinator<TornMarker = unknown> {
       const { meta, events, revision, tornMarker } = stored
       this.assertStoredId(id, meta)
       this.assertVersion(meta)
+      const expectedHistory = structuredClone(events)
       const storedEvents = adoptStoredEvents(events, id)
       this.assertEventsSupported(meta, storedEvents)
 
@@ -912,6 +947,7 @@ export class PersistenceCoordinator<TornMarker = unknown> {
         events: Object.freeze(balanced),
       })
       return {
+        expectedHistory,
         inspection,
         session,
         revision,
@@ -942,7 +978,7 @@ export class PersistenceCoordinator<TornMarker = unknown> {
     }
     if (!await this.isPreparedSourceCurrent(source)) return undefined
     if (source.tornMarker !== undefined || source.closers.length > 0) {
-      await this.backend.commitRepair(source.inspection.meta, source.tornMarker, source.closers)
+      await this.backend.commitRepair(source.inspection.meta, source.tornMarker, source.closers, source.revision)
       // The repair changed the durable revision. Reload the exact committed
       // graph instead of associating the old in-memory view with a newer revision.
       return undefined
@@ -951,7 +987,9 @@ export class PersistenceCoordinator<TornMarker = unknown> {
       meta: source.inspection.meta,
       cursor,
       materialized: true,
+      expectedHistory: source.expectedHistory,
     }
+    state.expectedHistory = source.expectedHistory.slice()
     state.meta = source.inspection.meta
     state.cursor = cursor
     state.materialized = true
@@ -1002,8 +1040,9 @@ export class PersistenceCoordinator<TornMarker = unknown> {
   // --- per-id serialization + adoption helpers ---
 
   /**
-   * Run `op` after any in-flight operation for the same session id, so writes for
-   * one session never interleave. Errors do not poison the chain. NOTE: serialized
+   * Run `op` after operations for the same id within this coordinator. Backend
+   * instances and processes require storage-level exclusion and fencing; this
+   * chain does not coordinate them. Errors do not poison the chain. NOTE: serialized
    * public methods must NOT call each other (deadlock); they call the unserialized
    * `*Core` helpers instead.
    */
@@ -1311,10 +1350,11 @@ export class PersistenceCoordinator<TornMarker = unknown> {
       throw new Error(`session "${session.header.id}" already has a persisted log on disk that does not match this live session (id collision)`)
     }
     // Truncate-only repair (no closers): the open turn is NOT closed here.
-    if (tornMarker !== undefined) await this.backend.commitRepair(meta, tornMarker, [])
+    if (tornMarker !== undefined) await this.backend.commitRepair(meta, tornMarker, [], stored.revision)
     this.states.set(session.header.id, {
       meta: { ...meta },
       cursor: storedEvents.length,
+      expectedHistory: structuredClone(events),
       materialized: true,
       owner: session,
     })

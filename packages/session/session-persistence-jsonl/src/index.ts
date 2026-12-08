@@ -6,14 +6,15 @@
  * @module @deepseek-ai/dsh-session-persistence-jsonl
  */
 
-import { Context } from '@deepseek-ai/cordis'
+import { Context, Service } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { readdirSync } from 'node:fs'
 import { open, mkdir, readFile, readdir, realpath, link, rm, stat, truncate } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
+import { isDeepStrictEqual } from 'node:util'
 import { scheduler } from 'node:timers/promises'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import {
   DEFAULT_PREPARED_SESSION_CACHE_SIZE, DEFAULT_WRITE_BATCH_MAX_DELAY_MS, MAX_WRITE_BATCH_DELAY_MS,
   SessionPersistence, SessionPersistenceRevision, PersistenceCoordinator, SessionFormatUnsupportedError,
@@ -31,6 +32,9 @@ import {
   compressZstdFrame, createZstdFrameDecoder, decompressZstdFrame, decompressZstdPrefix, scanZstdFrames,
 } from './zstd.ts'
 import { ensureDurableDirectoryWin32, publishNewFileWin32 } from './win32.ts'
+import { JsonlWriterConflictError, withWriterLock, writerLockReady } from './writer-lock.ts'
+
+export { JsonlWriterConflictError } from './writer-lock.ts'
 
 export type { JsonlCompression } from './format.ts'
 
@@ -418,14 +422,93 @@ export class JsonlSessionPersistence extends SessionPersistence implements Persi
     }
   }
 
-  /** Durably append a batch, lazily materializing the file when not yet present. */
-  async appendBatch(meta: SessionHeader, events: readonly SessionEvent[], isMaterialized: boolean): Promise<void> {
+  /** Fail the backend's start, and not a turn's first save, when no lock can be taken. */
+  protected async [Service.init](): Promise<void> {
+    await writerLockReady()
+  }
+
+  /**
+   * What this backend last proved about a caller's history: the log revision
+   * at which the stored events equalled that array, and the array's length
+   * then. Keyed by the array itself, which a coordinator extends in place
+   * with exactly the events it appended. While the file's revision is still
+   * the one recorded, nobody has written since, so the same array at the same
+   * length is still the stored history and the log is not read again. Any
+   * other writer changes the revision; any other caller holds another array.
+   * Either way the whole history is compared, as it is on a first append.
+   *
+   * The revision is device, inode, size and both timestamps. It can only
+   * read as unchanged after a change that kept the size and landed inside
+   * one timestamp tick of this backend's own write, which an appending
+   * writer cannot produce.
+   */
+  private readonly proven = new WeakMap<readonly SessionEvent[], { revision: PersistenceRevision; length: number }>()
+
+  /** Durably append under kernel exclusion, rejecting a stale durable cursor. */
+  async appendBatch(
+    meta: SessionHeader, events: readonly SessionEvent[],
+    isMaterialized: boolean, expectedHistory: readonly SessionEvent[],
+  ): Promise<void> {
     await this.ensureRootEncoding()
-    if (isMaterialized) {
-      await this.appendLines(meta, events)
-    } else {
-      await this.materialize(meta, events)
+    await this.mutate(meta, async (path) => {
+      let cursor = 0
+      if (isMaterialized) {
+        const proven = this.proven.get(expectedHistory)
+        if (proven !== undefined && proven.length === expectedHistory.length
+          && proven.revision === await this.revisionOf(path)) {
+          cursor = proven.length
+        } else {
+          const prefix = await this.readPrefix(path, meta.id)
+          if (prefix.tornMarker !== undefined) {
+            throw new JsonlWriterConflictError(path, 'the durable log has a torn tail; recovery is required')
+          }
+          if (!isDeepStrictEqual(prefix.events, expectedHistory)) {
+            throw new JsonlWriterConflictError(path, 'the durable history differs from this coordinator; reload the session')
+          }
+          cursor = prefix.events.length
+        }
+      } else if (await this.findLog(meta.id) !== undefined) {
+        throw new JsonlWriterConflictError(path, 'the session was materialized by another writer')
+      }
+      for (const [index, event] of events.entries()) {
+        if (event.seq !== cursor + index) {
+          throw new JsonlWriterConflictError(path, `durable head expects seq ${cursor + index}, got ${event.seq}`)
+        }
+      }
+      this.proven.delete(expectedHistory)
+      if (isMaterialized) await this.appendLines(meta, events)
+      else await this.materialize(meta, events)
+      // Still under the lock, so this is the revision of exactly these bytes.
+      const revision = await this.revisionOf(path)
+      if (revision !== undefined) {
+        this.proven.set(expectedHistory, { revision, length: expectedHistory.length + events.length })
+      }
+    })
+  }
+
+  /**
+   * The log's current revision, or undefined when it cannot be read. Never
+   * throws: after a durable write a failure here must not turn a saved batch
+   * into a failed one, and before a write it only means the history is
+   * compared in full, where the same fault is reported by the read.
+   */
+  private async revisionOf(path: string): Promise<PersistenceRevision | undefined> {
+    try {
+      return fileRevision(await stat(path, { bigint: true }))
+    } catch {
+      return undefined
     }
+  }
+
+  /** Serialize every mutation for this id, including rollback and repair. */
+  private async mutate<T>(meta: SessionHeader, action: (path: string) => Promise<T>): Promise<T> {
+    const lockDir = join(this.root, '.writer-locks')
+    await mkdir(lockDir, { recursive: true, mode: 0o700 })
+    // Case aliases must share exclusion on case-insensitive filesystems. Hashing
+    // also keeps unvalidated branded ids out of the lock directory namespace.
+    const key = createHash('sha256').update(meta.id.toLowerCase()).digest('hex')
+    return withWriterLock(join(lockDir, `${key}.lock`), () =>
+      action(logPath(this.root, meta.cwd, meta.id, this.compression)))
   }
 
   /**
@@ -437,10 +520,17 @@ export class JsonlSessionPersistence extends SessionPersistence implements Persi
     meta: SessionHeader,
     tornMarker: JsonlTornMarker | undefined,
     closers: readonly SessionEvent[],
+    expectedRevision: PersistenceRevision,
   ): Promise<void> {
-    if (tornMarker !== undefined) await this.repair(meta, tornMarker.truncateTo)
-    const repairedEvents = [...(tornMarker?.recoveredEvents ?? []), ...closers]
-    if (repairedEvents.length > 0) await this.appendLines(meta, repairedEvents)
+    await this.mutate(meta, async (path) => {
+      const current = fileRevision(await stat(path, { bigint: true }))
+      if (current !== expectedRevision) {
+        throw new JsonlWriterConflictError(path, 'the prepared repair revision is no longer current')
+      }
+      if (tornMarker !== undefined) await this.repair(meta, tornMarker.truncateTo)
+      const repairedEvents = [...(tornMarker?.recoveredEvents ?? []), ...closers]
+      if (repairedEvents.length > 0) await this.appendLines(meta, repairedEvents)
+    })
   }
 
   /** List valid unique stored sessions' metadata (header line only — no full-log parse). */
