@@ -11,6 +11,7 @@ import z from '@deepseek-ai/schemastery'
 import { randomUUID } from 'node:crypto'
 import { statSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
+import { isDeepStrictEqual } from 'node:util'
 import { mkdir, open } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import {
@@ -281,13 +282,32 @@ export class SqliteSessionPersistence extends SessionPersistence implements Pers
    * atomicity + durability boundary, so a mid-batch failure (a UNIQUE violation
    * on a duplicated seq) leaves the stored log untouched.
    */
-  async appendBatch(meta: SessionHeader, events: readonly SessionEvent[], isMaterialized: boolean): Promise<void> {
+  async appendBatch(
+    meta: SessionHeader, events: readonly SessionEvent[],
+    isMaterialized: boolean, expectedHistory: readonly SessionEvent[],
+  ): Promise<void> {
     await this.ready
     const insertEvent = this.db.prepare(
       'INSERT INTO events (session_id, seq, type, time, data, source_event_seqs, surface_op, ignorable) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
     )
-    this.db.exec('BEGIN')
+    this.db.exec('BEGIN IMMEDIATE')
     try {
+      const row = this.rowFor(meta.id)
+      const eventRows = this.db.prepare(
+        'SELECT seq, type, time, data, source_event_seqs, surface_op, ignorable FROM events WHERE session_id = ? ORDER BY seq',
+      ).all(meta.id) as unknown as EventRow[]
+      const { preserved, tornFrom } = scanRows(eventRows)
+      if ((isMaterialized ? row === undefined : row !== undefined)
+        || tornFrom !== undefined || !isDeepStrictEqual(preserved, expectedHistory)) {
+        throw Object.assign(new Error(`refusing stale session append for "${meta.id}": durable history changed; reload the session`),
+          { code: 'SESSION_WRITER_CONFLICT' })
+      }
+      for (const [index, event] of events.entries()) {
+        if (event.seq !== preserved.length + index) {
+          throw Object.assign(new Error(`refusing noncontiguous session append for "${meta.id}"`),
+            { code: 'SESSION_WRITER_CONFLICT' })
+        }
+      }
       if (!isMaterialized) this.writeRow(meta)
       for (const event of events) {
         const [surfaceSeqs, surfaceOp, ignorable] = envelopeBindings(event)
@@ -306,10 +326,20 @@ export class SqliteSessionPersistence extends SessionPersistence implements Pers
    * `tornMarker`) and INSERT the synthetic `closers`. After COMMIT the stored rows
    * == the balanced log.
    */
-  async commitRepair(meta: SessionHeader, tornMarker: number | undefined, closers: readonly SessionEvent[]): Promise<void> {
+  async commitRepair(
+    meta: SessionHeader,
+    tornMarker: number | undefined,
+    closers: readonly SessionEvent[],
+    expectedRevision: PersistenceRevision,
+  ): Promise<void> {
     await this.ready
-    this.db.exec('BEGIN')
+    this.db.exec('BEGIN IMMEDIATE')
     try {
+      const row = this.db.prepare('SELECT * FROM sessions WHERE id = ?').get(meta.id) as SessionRow | undefined
+      if (row === undefined || sqliteRevision(this.storeIdentity, row) !== expectedRevision) {
+        throw Object.assign(new Error(`refusing stale session repair for "${meta.id}": durable revision changed; reload the session`),
+          { code: 'SESSION_WRITER_CONFLICT' })
+      }
       if (tornMarker !== undefined) {
         this.db.prepare('DELETE FROM events WHERE session_id = ? AND seq >= ?').run(meta.id, tornMarker)
       }
@@ -327,13 +357,8 @@ export class SqliteSessionPersistence extends SessionPersistence implements Pers
       }
       this.db.exec('COMMIT')
     } catch (error) {
-      // The DELETE+INSERT cannot collide (a row at a closer's seq is preserved or
-      // deleted as torn first); this rolls back a DB-level failure (disk full,
-      // etc.), unreachable in test.
-      /* v8 ignore start */
       this.db.exec('ROLLBACK')
       throw error
-      /* v8 ignore stop */
     }
   }
 

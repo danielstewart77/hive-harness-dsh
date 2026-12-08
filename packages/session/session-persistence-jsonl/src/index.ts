@@ -12,8 +12,9 @@ import { readdirSync } from 'node:fs'
 import { open, mkdir, readFile, readdir, realpath, link, rm, stat, truncate } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
+import { isDeepStrictEqual } from 'node:util'
 import { scheduler } from 'node:timers/promises'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import {
   DEFAULT_PREPARED_SESSION_CACHE_SIZE, DEFAULT_WRITE_BATCH_MAX_DELAY_MS, MAX_WRITE_BATCH_DELAY_MS,
   SessionPersistence, SessionPersistenceRevision, PersistenceCoordinator, SessionFormatUnsupportedError,
@@ -31,6 +32,9 @@ import {
   compressZstdFrame, createZstdFrameDecoder, decompressZstdFrame, decompressZstdPrefix, scanZstdFrames,
 } from './zstd.ts'
 import { ensureDurableDirectoryWin32, publishNewFileWin32 } from './win32.ts'
+import { JsonlWriterConflictError, withWriterLock } from './writer-lock.ts'
+
+export { JsonlWriterConflictError } from './writer-lock.ts'
 
 export type { JsonlCompression } from './format.ts'
 
@@ -418,14 +422,46 @@ export class JsonlSessionPersistence extends SessionPersistence implements Persi
     }
   }
 
-  /** Durably append a batch, lazily materializing the file when not yet present. */
-  async appendBatch(meta: SessionHeader, events: readonly SessionEvent[], isMaterialized: boolean): Promise<void> {
+  /** Durably append under kernel exclusion, rejecting a stale durable cursor. */
+  async appendBatch(
+    meta: SessionHeader, events: readonly SessionEvent[],
+    isMaterialized: boolean, expectedHistory: readonly SessionEvent[],
+  ): Promise<void> {
     await this.ensureRootEncoding()
-    if (isMaterialized) {
-      await this.appendLines(meta, events)
-    } else {
-      await this.materialize(meta, events)
-    }
+    await this.mutate(meta, async (path) => {
+      let cursor = 0
+      if (isMaterialized) {
+        const prefix = await this.readPrefix(path, meta.id)
+        if (prefix.tornMarker !== undefined) {
+          throw new JsonlWriterConflictError(path, 'the durable log has a torn tail; recovery is required')
+        }
+        if (!isDeepStrictEqual(prefix.events, expectedHistory)) {
+          throw new JsonlWriterConflictError(path, 'the durable history differs from this coordinator; reload the session')
+        }
+        cursor = prefix.events.length
+      } else if (await this.findLog(meta.id) !== undefined) {
+        throw new JsonlWriterConflictError(path, 'the session was materialized by another writer')
+      }
+      for (const [index, event] of events.entries()) {
+        if (event.seq !== cursor + index) {
+          throw new JsonlWriterConflictError(path, `durable head expects seq ${cursor + index}, got ${event.seq}`)
+        }
+      }
+      if (isMaterialized) await this.appendLines(meta, events)
+      else await this.materialize(meta, events)
+
+    })
+  }
+
+  /** Serialize every mutation for this id, including rollback and repair. */
+  private async mutate<T>(meta: SessionHeader, action: (path: string) => Promise<T>): Promise<T> {
+    const lockDir = join(this.root, '.writer-locks')
+    await mkdir(lockDir, { recursive: true, mode: 0o700 })
+    // Case aliases must share exclusion on case-insensitive filesystems. Hashing
+    // also keeps unvalidated branded ids out of the lock directory namespace.
+    const key = createHash('sha256').update(meta.id.toLowerCase()).digest('hex')
+    return withWriterLock(join(lockDir, `${key}.lock`), () =>
+      action(logPath(this.root, meta.cwd, meta.id, this.compression)))
   }
 
   /**
@@ -437,10 +473,17 @@ export class JsonlSessionPersistence extends SessionPersistence implements Persi
     meta: SessionHeader,
     tornMarker: JsonlTornMarker | undefined,
     closers: readonly SessionEvent[],
+    expectedRevision: PersistenceRevision,
   ): Promise<void> {
-    if (tornMarker !== undefined) await this.repair(meta, tornMarker.truncateTo)
-    const repairedEvents = [...(tornMarker?.recoveredEvents ?? []), ...closers]
-    if (repairedEvents.length > 0) await this.appendLines(meta, repairedEvents)
+    await this.mutate(meta, async (path) => {
+      const current = fileRevision(await stat(path, { bigint: true }))
+      if (current !== expectedRevision) {
+        throw new JsonlWriterConflictError(path, 'the prepared repair revision is no longer current')
+      }
+      if (tornMarker !== undefined) await this.repair(meta, tornMarker.truncateTo)
+      const repairedEvents = [...(tornMarker?.recoveredEvents ?? []), ...closers]
+      if (repairedEvents.length > 0) await this.appendLines(meta, repairedEvents)
+    })
   }
 
   /** List valid unique stored sessions' metadata (header line only — no full-log parse). */

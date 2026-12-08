@@ -662,13 +662,34 @@ describe('SqliteSessionPersistence: durability and crash semantics', () => {
     expect(SCHEMA_VERSION).toBe(15)
   })
 
+  it('rejects a stale repair revision before deleting a newer committed suffix', async () => {
+    const b = await backend()
+    const m = meta('stale-repair')
+    try {
+      await b.ctx.sessionPersistence.create(m)
+      await b.ctx.sessionPersistence.append(m.id, oneTurnLog())
+      const persistence = b.ctx.sessionPersistence as SqliteSessionPersistence
+      const stored = await persistence.loadStored(m.id)
+      if (stored === undefined) throw new Error('missing stored test session')
+      const cursor = stored.events.length
+      await persistence.append(m.id, [
+        { type: 'turn/start', seq: cursor, time: 20, data: { turn: 2 } },
+        { type: 'turn/end', seq: cursor + 1, time: 21, data: { turn: 2, reason: { kind: 'completed' } } },
+      ])
+      const committed = await persistence.loadStored(m.id)
+      await expect(persistence.commitRepair(m, cursor, [], stored.revision))
+        .rejects.toMatchObject({ code: 'SESSION_WRITER_CONFLICT' })
+      expect(await persistence.loadStored(m.id)).toEqual(committed)
+    } finally { await b.dispose() }
+  })
+
   it('keeps the revision stable for an empty repair hook', async () => {
     const b = await backend()
     const m = meta('empty-repair')
     await b.ctx.sessionPersistence.create(m)
     await b.ctx.sessionPersistence.append(m.id, oneTurnLog())
     const before = await b.ctx.sessionPersistence.listSnapshots()
-    await (b.ctx.sessionPersistence as SqliteSessionPersistence).commitRepair(m, undefined, [])
+    await (b.ctx.sessionPersistence as SqliteSessionPersistence).commitRepair(m, undefined, [], before[0]!.revision)
     expect(await b.ctx.sessionPersistence.listSnapshots()).toEqual(before)
     await b.dispose()
   })
@@ -774,7 +795,7 @@ describe('SqliteSessionPersistence: edge cases', () => {
     await b.dispose()
   })
 
-  it('append rolls back and rethrows when an event INSERT fails inside the transaction', async () => {
+  it('append rejects a stale cursor before inserting conflicting events', async () => {
     const path = await freshDbPath()
     const m = meta('rollback-insert')
     const b1 = await backend(path)
@@ -791,10 +812,8 @@ describe('SqliteSessionPersistence: edge cases', () => {
     ]
     // b1 commits seq 6..7 first.
     await b1.ctx.sessionPersistence.append(m.id, turn2)
-    // b2 still thinks its cursor is 6, so this batch passes the contiguity check
-    // but its INSERT of seq 6 hits the UNIQUE (session_id, seq) constraint
-    // mid-transaction → ROLLBACK + rethrow.
-    await expect(b2.ctx.sessionPersistence.append(m.id, turn2)).rejects.toThrow(/UNIQUE/)
+    // b2's local cursor passes, but the transaction observes b1's changed history.
+    await expect(b2.ctx.sessionPersistence.append(m.id, turn2)).rejects.toMatchObject({ code: 'SESSION_WRITER_CONFLICT' })
     // b1's turn is intact; b2's rolled-back attempt left nothing extra.
     const loaded = await b1.ctx.sessionPersistence.load(m.id)
     expect(loaded.events.map(e => e.seq)).toEqual([0, 1, 2, 3, 4, 5, 6, 7])
