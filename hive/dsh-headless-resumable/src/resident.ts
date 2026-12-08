@@ -146,6 +146,9 @@ export function completedMessage(event: SessionEvent): string | undefined {
   return text === '' ? undefined : text
 }
 
+/** How much of a call's caption goes on its line. */
+const CAPTION_LIMIT = 160
+
 /** The tools whose commands the mounted shell executor runs. */
 const SHELL_TOOLS: ReadonlySet<string> = new Set(['bash', 'pwsh'])
 
@@ -170,10 +173,14 @@ export interface CallLimits {
  * is the evidence that the turn is moving. It names the call and the tool,
  * and never the arguments: they are where a command carries a credential.
  *
- * `limitMs` is the mounted executor's effective foreground timeout, including
- * its default and cap. Background starts carry no limit. Model captions are
- * excluded along with commands, arguments and results; identity and vetted
- * timing are the only outward fields.
+ * Two things ride beside the name when the call has them, because a turn
+ * stopped for stalling has to say what it was stalled on (Daniel, 2026-12-05:
+ * "ran for 900 seconds and was stopped" is "the most useless non-informative
+ * message"). `description` is the call's own caption - narration the model
+ * wrote for a surface to show, cut short. `limitMs` is the mounted executor's
+ * effective foreground timeout, including its default and cap, so a reader
+ * can tell a long command from a stuck one. A background start carries no
+ * limit. The command, the other arguments and the result never leave.
  * @param event - the owning session's whole event.
  * @param limits - the installed executor's effective timeout resolver.
  * @returns a tool-start line, or undefined for non-call events.
@@ -188,6 +195,10 @@ export function toolLine(event: SessionEvent, limits: CallLimits = {}): Record<s
   } catch {
     // A call whose arguments do not parse is still a call that started.
   }
+  const caption = typeof args.description === 'string' ? args.description.trim() : ''
+  // Cut by character, not by code unit: half an emoji is a lone surrogate, and
+  // the first strict encoder it meets refuses it on the path reporting a stall.
+  if (caption !== '') call.description = Array.from(caption).slice(0, CAPTION_LIMIT).join('')
   // Only the tools the shell executor runs. Another tool with a `command`
   // argument is not held to the shell's limit, and saying it is would hold a
   // reader's stall check open for a limit nothing enforces.
@@ -324,6 +335,9 @@ export async function runResident(
     if (event.type === 'turn/start') lastTurn = Math.max(lastTurn, event.data.turn)
   }
   const callOwners = new Map<string, { turn: number; step: number; id: string | undefined; done: boolean }>()
+  // A delegate belongs to the request that was being answered when it was
+  // first heard from, for as long as it runs.
+  const delegateOwners = new Map<string, string | undefined>()
 
   // Taken once, before any turn, and never dropped. A per-turn subscription
   // would be deaf in exactly the window this driver exists to cover.
@@ -334,7 +348,28 @@ export async function runResident(
     // tagged with an ancestor to events dispatched to a descendant key, and an
     // in-process subagent is created from this agent's context — so without
     // this a delegate's prose streams out in the mind's own voice.
-    if (session.id !== agent.session.id) return
+    if (session.id !== agent.session.id) {
+      // Its tool calls are announced all the same. They are the only sign
+      // that a mind waiting on a delegate is working: Daniel, 2026-11-25, a
+      // builder forty-five calls into a story while its conversation read
+      // as idle to the gateway, the chief of staff and the chart, because
+      // nothing of a delegate's left this process. And a reader stopping
+      // turns for silence would stop the mind while its delegate works.
+      //
+      // They carry the request the delegate was started under, and only
+      // while that request is still the one being answered. A delegate
+      // outliving its request is nobody's progress: it must not hold the
+      // next request's silence clock open.
+      const delegated = toolLine(event, limits) ?? toolDoneLine(event)
+      if (delegated === undefined) return
+      if (!delegateOwners.has(session.id)) delegateOwners.set(session.id, state.current)
+      const owner = delegateOwners.get(session.id)
+      io.write({
+        ...delegated,
+        ...(owner !== undefined && owner === state.current ? { id: owner } : { unsolicited: true }),
+      })
+      return
+    }
     if (event.type === 'turn/start') {
       if (event.data.turn <= lastTurn) return
       lastTurn = event.data.turn
@@ -385,7 +420,7 @@ export async function runResident(
   // announces a call starting and never its end.
   io.write({
     ready: {
-      sessionId: config.sessionId, mode: config.mode, model: selection.model, reports: ['tool_done'],
+      sessionId: config.sessionId, mode: config.mode, model: selection.model, reports: ['tool_done', 'tool_owner'],
     },
   })
 

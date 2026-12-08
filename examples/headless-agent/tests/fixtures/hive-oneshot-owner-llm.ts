@@ -31,7 +31,7 @@ class OneShotReplay extends LlmAdapter {
       await writeFile('oneshot-late-proof.json', JSON.stringify({ oldTurn: old.data.turn, activeTurn: current.data.turn, callId: old.data.message.source.callId }))
     }
     const id = CallId(resumed ? 'c2' : 'c1')
-    const args = JSON.stringify({ command: `printf PRIVATE_ARGUMENT_SENTINEL > ${id}-proof.txt`, description: 'PRIVATE_CAPTION_SENTINEL' })
+    const args = JSON.stringify({ command: `printf PRIVATE_ARGUMENT_SENTINEL > ${id}-proof.txt`, description: 'Write the proof file' })
     yield { type: 'block-start', index: 0, blockType: 'tool-call' }
     yield { type: 'tool-call-delta', index: 0, id, name: 'bash', argumentsDelta: args }
     yield { type: 'block-end', index: 0, block: { type: 'tool-call', id, name: 'bash', arguments: args } }

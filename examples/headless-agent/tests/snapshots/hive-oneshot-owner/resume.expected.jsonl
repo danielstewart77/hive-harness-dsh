@@ -1,3 +1,3 @@
-{"tool":{"id":"c2","name":"bash","limitMs":4321}}
+{"tool":{"id":"c2","name":"bash","description":"Write the proof file","limitMs":4321}}
 {"tool_done":{"id":"c2"}}
 {"sessionId":"hive-oneshot-owner-snapshot","mode":"resume","outcome":"completed","text":"","traffic":{"emitted":1,"answered":2,"succeeded":2,"failed":0,"unanswered":0,"failuresByCode":{},"callsByTool":{"bash":1},"unservedCalls":[]},"turns":1}

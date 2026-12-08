@@ -73,7 +73,7 @@ describe('resident call ownership', () => {
     } finally { await test.ctx.fiber.dispose() }
   })
 
-  it('suppresses retired r1 results during r2, unknown and duplicate results, and old starts', async () => {
+  it('suppresses retired r1 results during r2, unknown and duplicate results, and old starts, and gives a delegate to the request it works under', async () => {
     const test = await bench((session, message, turn) => {
       session.append('turn/start', { turn })
       session.append('user/message', message, { surfaceOp: 'append' })
@@ -104,6 +104,9 @@ describe('resident call ownership', () => {
         { tool: { id: 'old-call', name: 'bash' }, id: 'r1' },
         { tool: { id: 'second-call', name: 'bash' }, id: 'r2' },
         { tool_done: { id: 'second-call' }, id: 'r2' },
+        // The delegate started under r2: its work is r2's progress.
+        { tool: { id: 'child-call', name: 'bash' }, id: 'r2' },
+        { tool_done: { id: 'child-call' }, id: 'r2' },
       ])
       expect(written.filter(line => 'outcome' in line).map(line => line['id'])).toEqual(['r1', 'r2'])
       expect(JSON.stringify(written)).not.toContain('private-result')
@@ -147,11 +150,37 @@ describe('resident call ownership', () => {
   })
 })
 
+describe('a delegate that outlives the request it was started under', () => {
+  it('is not the next request\'s progress', async () => {
+    // Its lines would otherwise hold the second request's silence clock open
+    // for work the second request never asked for.
+    const test = await bench((session, message, turn) => {
+      session.append('turn/start', { turn })
+      session.append('user/message', message, { surfaceOp: 'append' })
+      const child = test.sessions().get(SessionId('long-child')) ?? test.sessions().create(SessionId('long-child'))
+      child.append('turn/start', { turn })
+      start(child, turn, `child-call-${turn}`)
+      session.append('turn/end', { turn, reason: { kind: 'completed' } })
+    })
+    const written: Record<string, unknown>[] = []
+    try {
+      await runResident(test.ctx, { sessionId: 'ownership-delegate', mode: 'create' }, {
+        lines: (async function* () { yield '{"id":"r1","turn":"first"}'; yield '{"id":"r2","turn":"second"}' })(),
+        write: value => { written.push(value as Record<string, unknown>) }, error: () => {}, exit: () => {},
+      })
+      expect(tools(written)).toEqual([
+        { tool: { id: 'child-call-1', name: 'bash' }, id: 'r1' },
+        { tool: { id: 'child-call-2', name: 'bash' }, unsolicited: true },
+      ])
+    } finally { await test.ctx.fiber.dispose() }
+  })
+})
+
 describe('effective shell progress limits in both runners', () => {
   for (const resident of [false, true]) {
     for (const scenario of ['default', 'cap', 'background', 'missing', 'refused'] as const) {
-      it(`${resident ? 'resident' : 'one-shot'} preserves ${scenario} resolution without captions`, async () => {
-        const args = { command: 'private-command', description: 'private-caption',
+      it(`${resident ? 'resident' : 'one-shot'} preserves ${scenario} resolution, with the caption and never the command`, async () => {
+        const args = { command: 'private-command', description: 'what the model said it is doing',
           ...scenario === 'cap' ? { timeoutMs: 99_999 } : {},
           ...scenario === 'background' ? { run_in_background: true } : {},
         }
@@ -183,16 +212,20 @@ describe('effective shell progress limits in both runners', () => {
             written.push(...stdoutSoFar.out.trim().split('\n').map(line => JSON.parse(line) as Record<string, unknown>))
           }
           const framing = resident ? { id: 'r1' } : {}
+          const started = (id: string) => ({ tool: { id, name: 'bash',
+            description: 'what the model said it is doing',
+            ...scenario === 'default' ? { limitMs: 120_000 } : {},
+            ...scenario === 'cap' ? { limitMs: 2_000 } : {},
+          }, ...framing })
+          // The delegate's call and the mind's own, both this request's.
           expect(tools(written)).toEqual([
-            { tool: { id: 'own-call', name: 'bash',
-              ...scenario === 'default' ? { limitMs: 120_000 } : {},
-              ...scenario === 'cap' ? { limitMs: 2_000 } : {},
-            }, ...framing },
+            started('child-call'),
+            { tool_done: { id: 'child-call' }, ...framing },
+            started('own-call'),
             { tool_done: { id: 'own-call' }, ...framing },
           ])
-          expect(asked).toEqual(scenario === 'missing' || scenario === 'background' ? [] : [
-            { command: 'private-command', ...scenario === 'cap' ? { timeoutMs: 99_999 } : {} },
-          ])
+          const asking = { command: 'private-command', ...scenario === 'cap' ? { timeoutMs: 99_999 } : {} }
+          expect(asked).toEqual(scenario === 'missing' || scenario === 'background' ? [] : [asking, asking])
           expect(JSON.stringify(tools(written))).not.toContain('private-')
         } finally { await test.ctx.fiber.dispose() }
       })

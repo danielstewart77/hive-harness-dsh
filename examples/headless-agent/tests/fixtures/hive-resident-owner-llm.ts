@@ -30,7 +30,7 @@ class OwnerReplay extends LlmAdapter {
     }
     const label = this.step === 1 ? 'first' : 'second'
     const id = CallId(`${label}-call`)
-    const args = JSON.stringify({ command: `printf PRIVATE_ARGUMENT_SENTINEL > ${label}-proof.txt`, description: 'PRIVATE_CAPTION_SENTINEL' })
+    const args = JSON.stringify({ command: `printf PRIVATE_ARGUMENT_SENTINEL > ${label}-proof.txt`, description: 'Write the proof file' })
     yield { type: 'block-start', index: 0, blockType: 'tool-call' }
     yield { type: 'tool-call-delta', index: 0, id, name: 'bash', argumentsDelta: args }
     yield { type: 'block-end', index: 0, block: { type: 'tool-call', id, name: 'bash', arguments: args } }

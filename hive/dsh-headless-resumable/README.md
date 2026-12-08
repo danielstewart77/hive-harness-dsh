@@ -43,9 +43,9 @@ was a surface exposing them. This is that surface, and nothing else.
 
 ## Tool progress ownership
 
-Both drivers emit whole tool start/completion lines only for the owning session. The shared `toolLine`/`toolDoneLine` serializers preserve call ids and tool names and omit data-bearing arguments, commands, captions and results. Shell `limitMs` uses the installed executor's effective defaults/caps; unknown limits and background starts do not claim deadline protection. Identity fields are not a universal secret scrub.
+Both drivers emit whole tool start/completion lines for the owning session and for its delegates. The shared `toolLine`/`toolDoneLine` serializers preserve call ids, tool names and the call's caption (the model's narration, cut to 160 characters) and omit commands, the other arguments and results. Shell `limitMs` uses the installed executor's effective defaults/caps; unknown limits and background starts do not claim deadline protection. Identity fields are not a universal secret scrub.
 
-Resident tool starts capture the request id that admitted their native turn. Matching completions carry that saved outer `id`, separate from the nested call id. Genuine idle native-turn tools carry `unsolicited: true`. Retired turns, unknown calls, wrong-turn completions and duplicate events are suppressed rather than assigned to the next request. Correlation state is retired at native-turn end or request settlement. The paired Hive adapter must preserve request ids and reject stale/unsolicited tool events; this package does not change that receiver.
+Resident tool starts capture the request id that admitted their native turn. Matching completions carry that saved outer `id`, separate from the nested call id. A delegate's lines carry the request it was first heard under while that request is still being answered. Genuine idle native-turn tools, and a delegate that has outlived its request, carry `unsolicited: true`. The ready line's `reports` includes `tool_owner`. Retired turns, unknown calls, wrong-turn completions and duplicate events are suppressed rather than assigned to the next request. Correlation state is retired at native-turn end or request settlement. The paired Hive adapter must preserve request ids and reject stale/unsolicited tool events; this package does not change that receiver.
 
 One-shot correlation belongs to one invocation, including all of its admitted goal rounds. Only calls from newly admitted native turns and their matching turn/step completions emit progress. Resuming a session does not admit old result-content rewrites, unknown completions or duplicate notifications. Native-turn retirement prevents these events from resetting the next invocation's silence clock while preserving legitimate call-id reuse in later steps or rounds.
 
@@ -68,7 +68,7 @@ the preview itself. The tree here is the working copy.
 ../../node_modules/.bin/vitest run
 ```
 
-Tests run over the real `SessionStore` and `AgentRegistry` with a scripted agent factory. Focused ownership regressions include late old-call results during a second request, duplicate/unknown calls, idle unsolicited tools, child isolation and effective shell limits. Keyless assembled snapshots exercise the real Loader/process output.
+Tests run over the real `SessionStore` and `AgentRegistry` with a scripted agent factory. Focused ownership regressions include late old-call results during a second request, duplicate/unknown calls, idle unsolicited tools, delegate attribution and effective shell limits. Keyless assembled snapshots exercise the real Loader/process output.
 
 ## The command-line proof
 

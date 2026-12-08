@@ -149,7 +149,7 @@ describe('the resident loop', () => {
       { ...out.io, lines: stdin.lines } as ResidentIo)
 
     expect(out.written[0]?.['ready']).toEqual({
-      sessionId: 'conv-resident-ready', mode: 'create', model: 'test-model', reports: ['tool_done'],
+      sessionId: 'conv-resident-ready', mode: 'create', model: 'test-model', reports: ['tool_done', 'tool_owner'],
     })
   })
 
@@ -251,8 +251,10 @@ describe('the resident loop', () => {
     expect(kind(out.written, 'tool_done')).toEqual([{ tool_done: { id: 'call-a' }, id: 't1' }])
   })
 
-  it('omits the caption and command while preserving the shell\'s effective cap', () => {
-    // Captions are model-written data; timing comes from executor resolution.
+  it('names a call by its caption and the shell\'s own limit, never by its command', () => {
+    // Daniel, 2026-12-05, on a stalled turn reported as "ran for 900 seconds
+    // and was stopped": "the most useless non-informative message". What a
+    // turn was stalled on can only be said if the call's line said what it was.
     const call = {
       type: 'tool/call',
       data: {
@@ -269,7 +271,7 @@ describe('the resident loop', () => {
     })
 
     expect(line).toEqual({
-      tool: { id: 'call-s', name: 'bash', limitMs: 600_000 },
+      tool: { id: 'call-s', name: 'bash', description: 'Run the whole suite', limitMs: 600_000 },
     })
     expect(asked).toEqual([900_000])
     expect(JSON.stringify(line)).not.toContain('hunter2')
@@ -287,8 +289,10 @@ describe('the resident loop', () => {
     expect(toolLine(call, { shellLimitMs: () => 120_000 })).toEqual({ tool: { id: 'call-b', name: 'bash' } })
   })
 
-  it('suppresses a delegate\'s tool starts, results, and prose while idle', async () => {
-    // Child sessions must not reset the owner's tool-progress deadline.
+  it('announces a delegate\'s tool calls and none of its prose', async () => {
+    // Daniel, 2026-11-25: a builder forty-five calls into a story while the
+    // conversation that sent it read as idle everywhere, because nothing a
+    // delegate did left this process.
     const harness = await bench()
     const out = capture()
     const stdin = pipe()
@@ -316,8 +320,14 @@ describe('the resident loop', () => {
     stdin.end()
     await running
 
-    // Neither half of a child call belongs to the owner's progress stream.
-    expect(out.written.slice(before)).toEqual([])
+    // The call's ending as well as its start: a delegate's command that
+    // finished must not be left looking as though it is still running.
+    // Nobody is being answered by then, and the lines say so: they are no
+    // request's progress.
+    expect(out.written.slice(before)).toEqual([
+      { tool: { id: 'call-d', name: 'bash' }, unsolicited: true },
+      { tool_done: { id: 'call-d' }, unsolicited: true },
+    ])
   })
 
   it('reports a turn whose tool call was refused under the code that says so', async () => {
