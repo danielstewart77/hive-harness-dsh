@@ -41,7 +41,7 @@ import type {} from '@deepseek-ai/cordis-plugin-loader'
 
 import type { SessionMode } from './startup.ts'
 import { toolTraffic, NO_TRAFFIC, watchForFailedCall } from './traffic.ts'
-import { summarize, unsavedTurn } from './turn.ts'
+import { summarize, unsavedTurn, withUnsaved } from './turn.ts'
 import type { TurnReport } from './turn.ts'
 
 /** Identity for a resident process. The task is not here: turns arrive later. */
@@ -454,8 +454,8 @@ export async function runResident(
         watch?.stop()
         // A save that fails is reported as this turn's outcome, with the
         // words the turn produced, and then the process stops: what it holds
-        // in memory is no longer the stored conversation, and every later
-        // turn would be built on it and refused the same way. The adapter
+        // in memory may no longer be the stored conversation, and every later
+        // turn would be built on it and could be refused the same way. The adapter
         // starts a fresh process on the stored conversation for the next one.
         let unsaved: { code: string; message: string } | undefined
         try {
@@ -474,20 +474,18 @@ export async function runResident(
           traffic: toolTraffic(agent.session.events, firstSeq),
           turns: sofar.turns,
           id: parsed.id,
-          ...(unsaved !== undefined ? { error: unsaved } : refusal === undefined
+          ...withUnsaved(refusal === undefined
             ? sofar.reason?.kind === 'error'
-              ? { error: { code: sofar.reason.error.code, message: sofar.reason.error.message } }
-              : {}
+              ? { code: sofar.reason.error.code, message: sofar.reason.error.message }
+              : undefined
             : {
-              error: {
-                code: 'STOPPED_ON_FAILED_CALL',
-                // The call as the model spelled it, which side turned it away,
-                // and what it said. That is the whole input to the fix, so none
-                // of it is dropped.
-                message: `${refusal.name}(${refusal.parameters.join(', ')}) failed at the `
-                  + `${refusal.origin} with ${refusal.code} (${refusal.errorName}): ${refusal.message}`,
-              },
-            }),
+              code: 'STOPPED_ON_FAILED_CALL',
+              // The call as the model spelled it, which side turned it away,
+              // and what it said. That is the whole input to the fix, so none
+              // of it is dropped.
+              message: `${refusal.name}(${refusal.parameters.join(', ')}) failed at the `
+                + `${refusal.origin} with ${refusal.code} (${refusal.errorName}): ${refusal.message}`,
+            }, unsaved),
         } satisfies TurnReport)
         if (unsaved !== undefined) {
           stoppedUnsaved = true

@@ -35,7 +35,7 @@ import type {} from '@deepseek-ai/dsh-cmdline'
 import type {} from '@deepseek-ai/dsh-hook-protocol'
 
 import { escalatorFromEnv, harnessRefusal } from './escalate.ts'
-import { summarize, unsavedTurn } from './turn.ts'
+import { summarize, unsavedTurn, withUnsaved } from './turn.ts'
 import type { StreamDelta, TurnReport } from './turn.ts'
 // Re-exported because the adapter and these tests have always imported the
 // report from here; moving the declaration must not move its import path.
@@ -590,19 +590,17 @@ export async function run(
     ...(finalGoal === undefined ? {} : { goalPhase: finalGoal.phase }),
     ...(rotation && unsaved === undefined && finalGoal !== undefined
       ? { goal: { objective: finalGoal.objective, roundsLeft } } : {}),
-    ...(unsaved !== undefined ? { error: unsaved } : refusal === undefined
+    ...withUnsaved(refusal === undefined
       ? reason?.kind === 'error'
-        ? { error: { code: reason.error.code, message: reason.error.message } }
-        : {}
+        ? { code: reason.error.code, message: reason.error.message }
+        : undefined
       : {
-        error: {
-          code: 'STOPPED_ON_FAILED_CALL',
-          // The call as the model spelled it, which side turned it away, and what
-          // it said. That is the whole input to the fix, so none of it is dropped.
-          message: `${refusal.name}(${refusal.parameters.join(', ')}) failed at the `
-            + `${refusal.origin} with ${refusal.code} (${refusal.errorName}): ${refusal.message}`,
-        },
-      }),
+        code: 'STOPPED_ON_FAILED_CALL',
+        // The call as the model spelled it, which side turned it away, and what
+        // it said. That is the whole input to the fix, so none of it is dropped.
+        message: `${refusal.name}(${refusal.parameters.join(', ')}) failed at the `
+          + `${refusal.origin} with ${refusal.code} (${refusal.errorName}): ${refusal.message}`,
+      }, unsaved),
   })
 }
 

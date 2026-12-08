@@ -431,7 +431,7 @@ describe('the resident loop', () => {
     expect(first?.['outcome']).toBe('completed')
     expect(second).toMatchObject({ id: 't2', outcome: 'error', text: 'answer 2' })
     expect((second?.['error'] as { code: string }).code).toBe('SESSION_WRITER_CONFLICT')
-    expect((second?.['error'] as { message: string }).message).toMatch(/could not be saved/)
+    expect((second?.['error'] as { message: string }).message).toMatch(/saving it to the conversation failed/)
     expect(rest).toEqual([])
     expect(out.code()).toBe(1)
   })

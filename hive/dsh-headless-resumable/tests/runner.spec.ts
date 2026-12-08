@@ -115,8 +115,29 @@ describe('a turn in a conversation the hive minted', () => {
 
     expect(report).toMatchObject({ outcome: 'error', text: 'answer 1' })
     expect(report.error?.code).toBe('SESSION_WRITER_CONFLICT')
-    expect(report.error?.message).toMatch(/could not be saved/)
+    expect(report.error?.message).toMatch(/saving it to the conversation failed/)
     expect(code).toBe(1)
+    await test.ctx.fiber.dispose()
+  })
+
+  it('keeps a failed turn\'s own error code when its save fails as well, and names both', async () => {
+    const test = await bench((session, message, turn) => {
+      session.append('turn/start', { turn })
+      session.append('user/message', message, { surfaceOp: 'append' })
+      session.append('turn/end', {
+        turn,
+        reason: { kind: 'error', error: { code: 'SERVER', message: 'provider unavailable' } },
+      })
+    })
+    test.ctx.on('session/flush', () => {
+      throw Object.assign(new Error('the durable history differs'), { code: 'SESSION_WRITER_CONFLICT' })
+    })
+
+    const { report } = await test.run({ task: 'build it', sessionId: 'conv-unsaved-failed', mode: 'create' })
+
+    expect(report.outcome).toBe('error')
+    expect(report.error?.code).toBe('SERVER')
+    expect(report.error?.message).toMatch(/provider unavailable.*SESSION_WRITER_CONFLICT.*the durable history differs/s)
     await test.ctx.fiber.dispose()
   })
 

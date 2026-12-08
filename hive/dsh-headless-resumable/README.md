@@ -39,9 +39,11 @@ was a surface exposing them. This is that surface, and nothing else.
   refused, most often because another process wrote to the same conversation
   first, the report carries the turn's text with `outcome: error` and the
   store's own code (`SESSION_WRITER_CONFLICT`, or `TURN_NOT_SAVED` when it
-  gave none). The words were streamed and are not in the stored conversation.
-  A resident process then exits, since what it holds is no longer what is
-  stored, and the next turn starts a fresh one on the stored conversation.
+  gave none). The words were streamed; some or all of the turn may be missing
+  from the stored conversation. A turn that ended in an error of its own keeps
+  that code and names the failed save beside it. A resident process then
+  exits, since what it holds may no longer be what is stored, and the next
+  turn starts a fresh one on the stored conversation.
 - **A goal run stops when the hive says rotate.** Every goal round ends at the
   Stop hook like any other turn. A Stop hook printing `{"rotate": true}` ends
   the run after that round with `outcome: rotation_needed` and

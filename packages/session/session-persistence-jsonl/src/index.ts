@@ -486,13 +486,17 @@ export class JsonlSessionPersistence extends SessionPersistence implements Persi
     })
   }
 
-  /** The log's current revision, or undefined when it cannot be read. */
+  /**
+   * The log's current revision, or undefined when it cannot be read. Never
+   * throws: after a durable write a failure here must not turn a saved batch
+   * into a failed one, and before a write it only means the history is
+   * compared in full, where the same fault is reported by the read.
+   */
   private async revisionOf(path: string): Promise<PersistenceRevision | undefined> {
     try {
       return fileRevision(await stat(path, { bigint: true }))
-    } catch (error) {
-      if (isENOENT(error)) return undefined
-      throw error
+    } catch {
+      return undefined
     }
   }
 
