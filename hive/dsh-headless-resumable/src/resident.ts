@@ -177,9 +177,13 @@ export interface CallLimits {
  * stopped for stalling has to say what it was stalled on (Daniel, 2026-12-05:
  * "ran for 900 seconds and was stopped" is "the most useless non-informative
  * message"). `description` is the call's own caption - narration the model
- * wrote for a surface to show, cut short. `limitMs` is how long the shell
- * will let a foreground command run, so a reader can tell a long command from
- * a stuck one. A background command returns at once and carries no limit.
+ * wrote for a surface to show, cut short. `limitMs` is the mounted executor's
+ * effective foreground timeout, including its default and cap, so a reader
+ * can tell a long command from a stuck one. A background start carries no
+ * limit. The command, the other arguments and the result never leave.
+ * @param event - the owning session's whole event.
+ * @param limits - the installed executor's effective timeout resolver.
+ * @returns a tool-start line, or undefined for non-call events.
  */
 export function toolLine(event: SessionEvent, limits: CallLimits = {}): Record<string, unknown> | undefined {
   if (event.type !== 'tool/call') return undefined
@@ -220,6 +224,7 @@ export function toolLine(event: SessionEvent, limits: CallLimits = {}): Record<s
  * Asked per call rather than read once: the executor is a service, and one
  * remounted with another configuration answers with the limit it now holds.
  * @param ctx - the agent's context, where the executor is mounted if any is.
+ * @returns a per-call resolver, supplying undefined when no executor resolves it.
  */
 export function shellLimits(ctx: Context): CallLimits {
   return {
@@ -238,6 +243,8 @@ export function shellLimits(ctx: Context): CallLimits {
  * start cannot tell a command still running from a model thinking about its
  * result, and so cannot say which of the two a silent turn was waiting on.
  * It carries the call's id and nothing of what the call returned.
+ * @param event - the owning session's whole event.
+ * @returns a completion line, or undefined without a tool-result identity.
  */
 export function toolDoneLine(event: SessionEvent): Record<string, unknown> | undefined {
   if (event.type !== 'tool/result') return undefined
@@ -320,6 +327,17 @@ export async function runResident(
   // state a settled background job speaks into, and the only thing that tells
   // those words apart from an answer somebody is waiting for.
   const state: { current: string | undefined } = { current: undefined }
+  // A call retains the request that admitted its native turn, never whichever
+  // request happens to be waiting when its result is published.
+  let activeTurn: { turn: number; step: number; id: string | undefined } | undefined
+  let lastTurn = 0
+  for (const event of agent.session.events) {
+    if (event.type === 'turn/start') lastTurn = Math.max(lastTurn, event.data.turn)
+  }
+  const callOwners = new Map<string, { turn: number; step: number; id: string | undefined; done: boolean }>()
+  // A delegate belongs to the request that was being answered when it was
+  // first heard from, for as long as it runs.
+  const delegateOwners = new Map<string, string | undefined>()
 
   // Taken once, before any turn, and never dropped. A per-turn subscription
   // would be deaf in exactly the window this driver exists to cover.
@@ -335,18 +353,62 @@ export async function runResident(
       // that a mind waiting on a delegate is working: Daniel, 2026-11-25, a
       // builder forty-five calls into a story while its conversation read
       // as idle to the gateway, the chief of staff and the chart, because
-      // nothing of a delegate's left this process.
+      // nothing of a delegate's left this process. And a reader stopping
+      // turns for silence would stop the mind while its delegate works.
+      //
+      // They carry the request the delegate was started under, and only
+      // while that request is still the one being answered. A delegate
+      // outliving its request is nobody's progress: it must not hold the
+      // next request's silence clock open.
       const delegated = toolLine(event, limits) ?? toolDoneLine(event)
-      if (delegated !== undefined) io.write(delegated)
+      if (delegated === undefined) return
+      if (!delegateOwners.has(session.id)) delegateOwners.set(session.id, state.current)
+      const owner = delegateOwners.get(session.id)
+      io.write({
+        ...delegated,
+        ...(owner !== undefined && owner === state.current ? { id: owner } : { unsolicited: true }),
+      })
+      return
+    }
+    if (event.type === 'turn/start') {
+      if (event.data.turn <= lastTurn) return
+      lastTurn = event.data.turn
+      activeTurn = { turn: event.data.turn, step: 0, id: state.current }
+      callOwners.clear()
+      return
+    }
+    if (event.type === 'step/start') {
+      if (activeTurn?.turn === event.data.turn) activeTurn.step = Math.max(activeTurn.step, event.data.step)
+      return
+    }
+    if (event.type === 'turn/end') {
+      if (activeTurn?.turn === event.data.turn) {
+        activeTurn = undefined
+        callOwners.clear()
+      }
       return
     }
     if (event.type === 'assistant/chunk' && event.data.chunk.type === 'text-delta') {
       io.write({ delta: { kind: 'text', text: event.data.chunk.text } })
       return
     }
-    const call = toolLine(event, limits) ?? toolDoneLine(event)
-    if (call !== undefined) {
-      io.write(call)
+    if (event.type === 'tool/call') {
+      if (activeTurn?.turn !== event.data.turn || event.data.step < activeTurn.step
+          || callOwners.get(event.data.callId)?.step === event.data.step) return
+      activeTurn.step = event.data.step
+      const owner = { ...activeTurn, done: false }
+      callOwners.set(event.data.callId, owner)
+      const call = toolLine(event, limits)
+      io.write({ ...call, ...(owner.id === undefined ? { unsolicited: true } : { id: owner.id }) })
+      return
+    }
+    if (event.type === 'tool/result') {
+      const callId = event.data.message.source.callId
+      const owner = callOwners.get(callId)
+      if (owner === undefined || owner.done || owner.turn !== event.data.turn || owner.step !== event.data.step) return
+      owner.done = true
+      const done = toolDoneLine(event)
+      io.write({ ...done, ...(owner.id === undefined ? { unsolicited: true } : { id: owner.id }) })
       return
     }
     const text = completedMessage(event)
@@ -358,7 +420,7 @@ export async function runResident(
   // announces a call starting and never its end.
   io.write({
     ready: {
-      sessionId: config.sessionId, mode: config.mode, model: selection.model, reports: ['tool_done'],
+      sessionId: config.sessionId, mode: config.mode, model: selection.model, reports: ['tool_done', 'tool_owner'],
     },
   })
 
@@ -420,6 +482,10 @@ export async function runResident(
         // Cleared after the report, so a job settling during the turn is
         // framed as part of it, and one settling after is not.
         state.current = undefined
+        if (activeTurn?.id === parsed.id) {
+          activeTurn = undefined
+          callOwners.clear()
+        }
       }
     }
   } finally {

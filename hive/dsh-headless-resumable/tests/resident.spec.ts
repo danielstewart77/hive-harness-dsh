@@ -149,7 +149,7 @@ describe('the resident loop', () => {
       { ...out.io, lines: stdin.lines } as ResidentIo)
 
     expect(out.written[0]?.['ready']).toEqual({
-      sessionId: 'conv-resident-ready', mode: 'create', model: 'test-model', reports: ['tool_done'],
+      sessionId: 'conv-resident-ready', mode: 'create', model: 'test-model', reports: ['tool_done', 'tool_owner'],
     })
   })
 
@@ -241,14 +241,14 @@ describe('the resident loop', () => {
     await runResident(harness.ctx, { sessionId: 'conv-resident-silent', mode: 'create' },
       { ...out.io, lines: stdin.lines } as ResidentIo)
 
-    expect(kind(out.written, 'tool')).toEqual([{ tool: { id: 'call-a', name: 'bash' } }])
+    expect(kind(out.written, 'tool')).toEqual([{ tool: { id: 'call-a', name: 'bash' }, id: 't1' }])
     expect(JSON.stringify(out.written)).not.toContain('hunter2')
     // And its ending, after the start: a reader that saw only the start
     // cannot tell a command still running from a model thinking about its
     // result, and so cannot say which of the two a silent turn waited on.
     const lines = out.written.filter(line => line['tool'] !== undefined || line['tool_done'] !== undefined)
     expect(lines.map(line => Object.keys(line)[0])).toEqual(['tool', 'tool_done'])
-    expect(kind(out.written, 'tool_done')).toEqual([{ tool_done: { id: 'call-a' } }])
+    expect(kind(out.written, 'tool_done')).toEqual([{ tool_done: { id: 'call-a' }, id: 't1' }])
   })
 
   it('names a call by its caption and the shell\'s own limit, never by its command', () => {
@@ -322,9 +322,11 @@ describe('the resident loop', () => {
 
     // The call's ending as well as its start: a delegate's command that
     // finished must not be left looking as though it is still running.
+    // Nobody is being answered by then, and the lines say so: they are no
+    // request's progress.
     expect(out.written.slice(before)).toEqual([
-      { tool: { id: 'call-d', name: 'bash' } },
-      { tool_done: { id: 'call-d' } },
+      { tool: { id: 'call-d', name: 'bash' }, unsolicited: true },
+      { tool_done: { id: 'call-d' }, unsolicited: true },
     ])
   })
 

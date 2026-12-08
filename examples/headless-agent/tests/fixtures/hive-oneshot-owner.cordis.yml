@@ -1,0 +1,36 @@
+- id: replay
+  name: './hive-oneshot-owner-llm.ts'
+
+- id: base
+  name: '@deepseek-ai/cordis-plugin-include'
+  config:
+    path: ../../cordis.yml
+    patches:
+      - id: llm-deepseek
+        disabled: true
+      - id: bash
+        config:
+          timeoutMs: 4321
+      - id: agent-spine
+        config:
+          agents: []
+          workspaceContext: false
+          dshHome: './.dsh-home'
+          skills:
+            filesystem:
+              agentsHome: './.agents-home'
+          persona: 'Keyless Hive one-shot ownership replay.'
+
+# Source-mode fixture; built acceptance loads the published JavaScript entry.
+- id: default-model
+  name: '../../../../packages/core/agent-default-model/src/index.ts'
+  config:
+    provider: hive-oneshot-replay
+    model: hive-oneshot-replay
+
+- id: hive-runner
+  name: '../../../../hive/dsh-headless-resumable/src/index.ts'
+  config:
+    sessionId: hive-oneshot-owner-snapshot
+    mode: !!js process.env.DSH_ONESHOT_OWNER_MODE
+    task: 'Run the replayed command.'

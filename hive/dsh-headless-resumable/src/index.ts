@@ -428,6 +428,14 @@ export async function run(
   // goal round: each round is another model turn on the same agent, and a
   // per-round subscription would stream round one and go quiet for the rest.
   const limits = shellLimits(agent.ctx)
+  // This invocation admits new native turns, including its goal rounds. A
+  // resumed transcript's result rewrite is not activity for the new run.
+  let activeTurn: { turn: number; step: number } | undefined
+  let lastTurn = 0
+  for (const event of agent.session.events) {
+    if (event.type === 'turn/start') lastTurn = Math.max(lastTurn, event.data.turn)
+  }
+  const callOwners = new Map<string, { turn: number; step: number; done: boolean }>()
   const stopStreaming = agent.ctx.on('session/event', (session, event) => {
     // This conversation's own events only. Scope containment admits a listener
     // tagged with an ancestor to events dispatched to a descendant key, and an
@@ -435,17 +443,50 @@ export async function run(
     // this the delegate's prose streams to the surface in the mind's own voice,
     // interleaved with the mind's and attributed to it.
     //
-    // A command starting or ending is written whoever's it is, the mind's or
-    // a delegate's. A dispatch that works without speaking writes nothing
-    // else, and a reader stopping turns for silence would otherwise stop a
-    // run forty commands into its work (Daniel, 2026-12-05: "If nothing went
-    // wrong, we should not stop a good run").
-    const call = toolLine(event, limits) ?? toolDoneLine(event)
-    if (call !== undefined) {
-      io.stdout.write(JSON.stringify(call) + '\n')
+    // A delegate's command starting or ending is written all the same. A
+    // dispatch that works without speaking writes nothing else, and a reader
+    // stopping turns for silence would otherwise stop a run forty commands
+    // into its work (Daniel, 2026-12-05: "If nothing went wrong, we should
+    // not stop a good run"). This process answers one request, so there is
+    // no other for a delegate's line to be mistaken for.
+    if (session.id !== agent.session.id) {
+      const delegated = toolLine(event, limits) ?? toolDoneLine(event)
+      if (delegated !== undefined) io.stdout.write(JSON.stringify(delegated) + '\n')
       return
     }
-    if (session.id !== agent.session.id) return
+    if (event.type === 'turn/start') {
+      if (event.data.turn <= lastTurn) return
+      lastTurn = event.data.turn
+      activeTurn = { turn: event.data.turn, step: 0 }
+      callOwners.clear()
+      return
+    }
+    if (event.type === 'step/start') {
+      if (activeTurn?.turn === event.data.turn) activeTurn.step = Math.max(activeTurn.step, event.data.step)
+      return
+    }
+    if (event.type === 'turn/end') {
+      if (activeTurn?.turn === event.data.turn) {
+        activeTurn = undefined
+        callOwners.clear()
+      }
+      return
+    }
+    if (event.type === 'tool/call') {
+      if (activeTurn?.turn !== event.data.turn || event.data.step < activeTurn.step
+          || callOwners.get(event.data.callId)?.step === event.data.step) return
+      activeTurn.step = event.data.step
+      callOwners.set(event.data.callId, { ...activeTurn, done: false })
+      io.stdout.write(JSON.stringify(toolLine(event, limits)) + '\n')
+      return
+    }
+    if (event.type === 'tool/result') {
+      const owner = callOwners.get(event.data.message.source.callId)
+      if (owner === undefined || owner.done || owner.turn !== event.data.turn || owner.step !== event.data.step) return
+      owner.done = true
+      io.stdout.write(JSON.stringify(toolDoneLine(event)) + '\n')
+      return
+    }
     const delta = streamDelta(event)
     if (delta !== undefined) {
       reportDelta(io, delta)

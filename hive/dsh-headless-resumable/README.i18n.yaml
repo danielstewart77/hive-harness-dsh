@@ -1,0 +1,6 @@
+# Bilingual-pair consistency record (docs/i18n/README.md): the git blob hash of each
+# side as of the last confirmed-consistent state. Both languages carry equal authority;
+# after editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write hive/dsh-headless-resumable/README.md
+README.md: bd7296a0027b803c1c90d6c7acacc6b001415218
+README.zh.md: f7a4349eee4911028f918de40ebceb40dc7136d0
