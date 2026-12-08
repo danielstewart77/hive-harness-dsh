@@ -35,7 +35,7 @@ import type {} from '@deepseek-ai/dsh-cmdline'
 import type {} from '@deepseek-ai/dsh-hook-protocol'
 
 import { escalatorFromEnv, harnessRefusal } from './escalate.ts'
-import { summarize } from './turn.ts'
+import { summarize, unsavedTurn } from './turn.ts'
 import type { StreamDelta, TurnReport } from './turn.ts'
 // Re-exported because the adapter and these tests have always imported the
 // report from here; moving the declaration must not move its import path.
@@ -553,7 +553,16 @@ export async function run(
     // without reporting a turn" underneath an answer the user watched arrive.
     stopStreaming()
   }
-  await sessions.flush(agent.session)
+  // A save that fails does not take the report with it. The turn ran and its
+  // words were streamed; the report says so and says they were not kept,
+  // where a throw from here left the adapter with "exited without reporting
+  // a turn" under an answer the person had just read.
+  let unsaved: { code: string; message: string } | undefined
+  try {
+    await sessions.flush(agent.session)
+  } catch (cause) {
+    unsaved = unsavedTurn(cause)
+  }
   // Awaited before the report, so a one-shot process does not exit with an
   // escalation half-written. Each send carries its own deadline, so a gateway
   // that never answers costs that deadline and not the run.
@@ -568,7 +577,9 @@ export async function run(
   // reads it, and calling it a rotation request would lose the code that says so.
   const rotation = rotationRequested && finalGoal !== undefined && finalGoal.phase === 'active'
     && roundsLeft > 0 && refusal === undefined && reason !== undefined && reason.kind !== 'error'
-  const outcome: TurnReport['outcome'] = rotation ? 'rotation_needed' : reason?.kind ?? 'unknown'
+  const outcome: TurnReport['outcome'] = unsaved !== undefined
+    ? 'error'
+    : rotation ? 'rotation_needed' : reason?.kind ?? 'unknown'
   report(io, {
     sessionId: config.sessionId,
     mode: config.mode,
@@ -577,8 +588,9 @@ export async function run(
     traffic,
     turns,
     ...(finalGoal === undefined ? {} : { goalPhase: finalGoal.phase }),
-    ...(rotation && finalGoal !== undefined ? { goal: { objective: finalGoal.objective, roundsLeft } } : {}),
-    ...(refusal === undefined
+    ...(rotation && unsaved === undefined && finalGoal !== undefined
+      ? { goal: { objective: finalGoal.objective, roundsLeft } } : {}),
+    ...(unsaved !== undefined ? { error: unsaved } : refusal === undefined
       ? reason?.kind === 'error'
         ? { error: { code: reason.error.code, message: reason.error.message } }
         : {}

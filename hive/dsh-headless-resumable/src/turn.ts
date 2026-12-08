@@ -75,6 +75,28 @@ export interface StreamDelta {
   text: string
 }
 
+/**
+ * The error a report carries for a turn that ran and could not be saved.
+ *
+ * The turn happened: the model answered and its words were streamed. What
+ * failed is the write that makes them part of the conversation, most often
+ * because another process wrote to the same conversation first. Reported
+ * under the store's own code when it gave one, so a reader can tell a
+ * competing writer from a full disk, and in words that say what is and is
+ * not lost, because "exited without reporting a turn" says neither.
+ * @param cause - what the final save rejected with.
+ * @returns the code and message for the report's `error`.
+ */
+export function unsavedTurn(cause: unknown): { code: string; message: string } {
+  const own = (cause as { code?: unknown } | null)?.code
+  const detail = cause instanceof Error ? cause.message : String(cause)
+  return {
+    code: typeof own === 'string' && own !== '' ? own : 'TURN_NOT_SAVED',
+    message: 'This turn ran and could not be saved to the conversation, so what was said in it is '
+      + `not part of the stored conversation and the next turn continues from what is stored. ${detail}`,
+  }
+}
+
 /** The last non-empty assistant text, the turn-end reason, and the turn count. */
 export function summarize(events: readonly SessionEvent[], firstSeq: number): {
   text: string

@@ -35,6 +35,13 @@ was a surface exposing them. This is that surface, and nothing else.
   model onto a fresh one carrying a summary, deciding when from the size each
   turn reports, so the harness never shrinks a conversation underneath it. A
   turn that hits the ceiling anyway reports `CONTEXT_WINDOW_EXCEEDED`.
+- **A turn that could not be saved still reports.** When the final save is
+  refused, most often because another process wrote to the same conversation
+  first, the report carries the turn's text with `outcome: error` and the
+  store's own code (`SESSION_WRITER_CONFLICT`, or `TURN_NOT_SAVED` when it
+  gave none). The words were streamed and are not in the stored conversation.
+  A resident process then exits, since what it holds is no longer what is
+  stored, and the next turn starts a fresh one on the stored conversation.
 - **A goal run stops when the hive says rotate.** Every goal round ends at the
   Stop hook like any other turn. A Stop hook printing `{"rotate": true}` ends
   the run after that round with `outcome: rotation_needed` and

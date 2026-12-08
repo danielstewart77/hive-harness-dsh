@@ -6,7 +6,7 @@
  * @module @deepseek-ai/dsh-session-persistence-jsonl
  */
 
-import { Context } from '@deepseek-ai/cordis'
+import { Context, Service } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { readdirSync } from 'node:fs'
 import { open, mkdir, readFile, readdir, realpath, link, rm, stat, truncate } from 'node:fs/promises'
@@ -32,7 +32,7 @@ import {
   compressZstdFrame, createZstdFrameDecoder, decompressZstdFrame, decompressZstdPrefix, scanZstdFrames,
 } from './zstd.ts'
 import { ensureDurableDirectoryWin32, publishNewFileWin32 } from './win32.ts'
-import { JsonlWriterConflictError, withWriterLock } from './writer-lock.ts'
+import { JsonlWriterConflictError, withWriterLock, writerLockReady } from './writer-lock.ts'
 
 export { JsonlWriterConflictError } from './writer-lock.ts'
 
@@ -422,6 +422,28 @@ export class JsonlSessionPersistence extends SessionPersistence implements Persi
     }
   }
 
+  /** Fail the backend's start, and not a turn's first save, when no lock can be taken. */
+  protected async [Service.init](): Promise<void> {
+    await writerLockReady()
+  }
+
+  /**
+   * What this backend last proved about a caller's history: the log revision
+   * at which the stored events equalled that array, and the array's length
+   * then. Keyed by the array itself, which a coordinator extends in place
+   * with exactly the events it appended. While the file's revision is still
+   * the one recorded, nobody has written since, so the same array at the same
+   * length is still the stored history and the log is not read again. Any
+   * other writer changes the revision; any other caller holds another array.
+   * Either way the whole history is compared, as it is on a first append.
+   *
+   * The revision is device, inode, size and both timestamps. It can only
+   * read as unchanged after a change that kept the size and landed inside
+   * one timestamp tick of this backend's own write, which an appending
+   * writer cannot produce.
+   */
+  private readonly proven = new WeakMap<readonly SessionEvent[], { revision: PersistenceRevision; length: number }>()
+
   /** Durably append under kernel exclusion, rejecting a stale durable cursor. */
   async appendBatch(
     meta: SessionHeader, events: readonly SessionEvent[],
@@ -431,14 +453,20 @@ export class JsonlSessionPersistence extends SessionPersistence implements Persi
     await this.mutate(meta, async (path) => {
       let cursor = 0
       if (isMaterialized) {
-        const prefix = await this.readPrefix(path, meta.id)
-        if (prefix.tornMarker !== undefined) {
-          throw new JsonlWriterConflictError(path, 'the durable log has a torn tail; recovery is required')
+        const proven = this.proven.get(expectedHistory)
+        if (proven !== undefined && proven.length === expectedHistory.length
+          && proven.revision === await this.revisionOf(path)) {
+          cursor = proven.length
+        } else {
+          const prefix = await this.readPrefix(path, meta.id)
+          if (prefix.tornMarker !== undefined) {
+            throw new JsonlWriterConflictError(path, 'the durable log has a torn tail; recovery is required')
+          }
+          if (!isDeepStrictEqual(prefix.events, expectedHistory)) {
+            throw new JsonlWriterConflictError(path, 'the durable history differs from this coordinator; reload the session')
+          }
+          cursor = prefix.events.length
         }
-        if (!isDeepStrictEqual(prefix.events, expectedHistory)) {
-          throw new JsonlWriterConflictError(path, 'the durable history differs from this coordinator; reload the session')
-        }
-        cursor = prefix.events.length
       } else if (await this.findLog(meta.id) !== undefined) {
         throw new JsonlWriterConflictError(path, 'the session was materialized by another writer')
       }
@@ -447,10 +475,25 @@ export class JsonlSessionPersistence extends SessionPersistence implements Persi
           throw new JsonlWriterConflictError(path, `durable head expects seq ${cursor + index}, got ${event.seq}`)
         }
       }
+      this.proven.delete(expectedHistory)
       if (isMaterialized) await this.appendLines(meta, events)
       else await this.materialize(meta, events)
-
+      // Still under the lock, so this is the revision of exactly these bytes.
+      const revision = await this.revisionOf(path)
+      if (revision !== undefined) {
+        this.proven.set(expectedHistory, { revision, length: expectedHistory.length + events.length })
+      }
     })
+  }
+
+  /** The log's current revision, or undefined when it cannot be read. */
+  private async revisionOf(path: string): Promise<PersistenceRevision | undefined> {
+    try {
+      return fileRevision(await stat(path, { bigint: true }))
+    } catch (error) {
+      if (isENOENT(error)) return undefined
+      throw error
+    }
   }
 
   /** Serialize every mutation for this id, including rollback and repair. */

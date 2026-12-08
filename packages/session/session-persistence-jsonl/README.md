@@ -75,6 +75,7 @@ JSONL storage does not mutate live request prefixes. A resumed loop can reuse pr
 - **The flat-file storage layout does not load** — use a separate root or move pre-release artifacts into the project/session directory layout before loading.
 - **Compressed files are not directly line-readable** — use the backend to load them, or select `compression: 'none'` before writing a fresh root when external line readers are required.
 - **Nothing deletes session files** — logs accumulate under `root` until removed externally (the seam has no deletion API).
+- **Lock library required at start** — every save takes the lock, so the backend loads the native lock functions when it starts and fails there, naming the library, if they cannot be loaded on this platform or in this build.
 - **Handle-close failure** — the lease reference remains retained until process exit. A committed batch can still report failure and require a session reload.
 - **Cooperating writers only** — all writers must use this locking protocol on a filesystem that supports kernel locks. Older builds and external file writers are not fenced. Never delete or replace `.writer-locks` sidecars while a process may use the root; the persistent lock inode is shared across process lifetimes.
 - **POSIX materialization requires hard-link support** — first append uses `link()` so same-id races fail instead of overwriting a committed log; Windows uses write-through rename without replacement.

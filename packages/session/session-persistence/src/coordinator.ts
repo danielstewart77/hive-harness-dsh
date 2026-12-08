@@ -182,6 +182,11 @@ export interface PersistenceBackend<TornMarker = unknown> {
    * empty session). Returns once the batch is durable. Before any write, compare
    * `expectedHistory` with the complete raw stored history inside mutation exclusion;
    * a different history must reject with SESSION_WRITER_CONFLICT without changing storage.
+   * The coordinator passes the same array on every call and appends `events` to it
+   * once the call resolves, so a backend may remember, by that array's identity and
+   * length, that it already equalled the stored history at a given storage revision,
+   * and skip the comparison while the revision has not moved. Nothing else may be
+   * assumed of the array: a caller that passes a different one is compared in full.
    * @param meta - session header to persist.
    * @param events - contiguous new events.
    * @param isMaterialized - whether this coordinator already committed an artifact.
@@ -724,9 +729,13 @@ export class PersistenceCoordinator<TornMarker = unknown> {
       }
     }
 
-    const committedHistory = state.expectedHistory.concat(events)
     await this.backend.appendBatch(state.meta, events, state.materialized, state.expectedHistory)
-    state.expectedHistory = committedHistory
+    // Extended in place, and only once the batch is durable. A backend may
+    // remember that this very array equalled the stored history and skip
+    // reading the whole log back on the next append; a fresh array here would
+    // cost every append a full read and compare. A loop, because a batch can
+    // be larger than an argument list.
+    for (const event of events) state.expectedHistory.push(event)
     // The durable write is the transaction: mark materialized + advance the
     // cursor as soon as it commits (uniform across backends).
     state.materialized = true

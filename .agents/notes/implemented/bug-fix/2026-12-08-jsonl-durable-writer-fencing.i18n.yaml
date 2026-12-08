@@ -2,5 +2,5 @@
 # side as of the last confirmed-consistent state. Both languages carry equal authority;
 # after editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write .agents/notes/implemented/bug-fix/2026-12-08-jsonl-durable-writer-fencing.md
-2026-12-08-jsonl-durable-writer-fencing.md: 9a3898fc8657d60dcdc27bdabf957916af4aaccd
-2026-12-08-jsonl-durable-writer-fencing.zh.md: 099a05b643c1da3f24edc9cb36548a682dc23ed3
+2026-12-08-jsonl-durable-writer-fencing.md: 6d3f538bbfdf8be3f4d7345a46d98584bfcd06a7
+2026-12-08-jsonl-durable-writer-fencing.zh.md: aa817eb7d6f8c64ee1e03f32a46ad7c8dba39330

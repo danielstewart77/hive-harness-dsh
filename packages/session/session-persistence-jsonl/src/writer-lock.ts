@@ -79,14 +79,39 @@ async function bindNative(): Promise<Acquire> {
   }
 }
 
+/** The native lock functions, loaded once. A failed load is not remembered:
+ * the next caller tries again and is told the same thing in its own words.
+ */
+function nativeLock(): Promise<Acquire> {
+  bindings ??= bindNative().catch((cause: unknown) => {
+    bindings = undefined
+    throw new Error(
+      'session writer lock is unavailable: the native lock library (koffi) could not be loaded on '
+      + `${process.platform}/${process.arch}, so no session can be saved: `
+      + (cause instanceof Error ? cause.message : String(cause)),
+      { cause },
+    )
+  })
+  return bindings
+}
+
+/** Load the native lock functions, or say why they cannot be loaded.
+ *
+ * Every save takes the lock, so a build that cannot load it cannot save
+ * anything. Called when the backend starts, so that is found out before a
+ * turn is spent rather than at the first save inside one. Touches no file.
+ */
+export async function writerLockReady(): Promise<void> {
+  await nativeLock()
+}
+
 /** Run a mutation holding a kernel lock released even when the process dies.
  * @param path - persistent private sidecar, shared by all writers for this id.
  * @param action - mutation including validation, rollback and fsync.
  * @returns the mutation result; contention fails without changing log bytes.
  */
 export async function withWriterLock<T>(path: string, action: () => Promise<T>): Promise<T> {
-  bindings ??= bindNative()
-  const release = await (await bindings)(path)
+  const release = await (await nativeLock())(path)
   activeLeases.add(release)
   const relinquish = async (): Promise<void> => {
     await release()

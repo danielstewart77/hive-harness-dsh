@@ -397,7 +397,7 @@ describe('PersistenceCoordinator bounded writes', () => {
 })
 
 describe('PersistenceCoordinator large committed batches', () => {
-  it('commits 200000 supported events and supplies the complete prefix on the next append', async () => {
+  it('commits 200000 supported events and hands the backend the same history array, extended, on the next append', async () => {
     const ctx = new Context()
     await ctx.plugin(SessionStore)
     const controlled = new ControlledBackend()
@@ -423,9 +423,12 @@ describe('PersistenceCoordinator large committed batches', () => {
       }
       await expect(coordinator.append(header.id, [next])).resolves.toBeUndefined()
       expect(appendBatch).toHaveBeenCalledTimes(2)
-      expect(appendBatch.mock.calls[0]?.[3]).toHaveLength(0)
       expect(appendBatch.mock.calls[1]?.[2]).toBe(true)
-      expect(appendBatch.mock.calls[1]?.[3]).toEqual(batch)
+      // One array for the session's life, extended in place with what was
+      // committed: a backend recognises it by identity and does not read the
+      // whole log back to compare it again.
+      expect(appendBatch.mock.calls[1]?.[3]).toBe(appendBatch.mock.calls[0]?.[3])
+      expect(appendBatch.mock.calls[1]?.[3]).toEqual([...batch, next])
       expect(controlled.store.get(header.id)?.events.at(-1)).toEqual(next)
       expect(controlled.store.get(header.id)?.events).toHaveLength(batch.length + 1)
     } finally {
