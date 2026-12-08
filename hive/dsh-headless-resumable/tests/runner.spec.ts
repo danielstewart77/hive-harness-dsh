@@ -141,6 +141,27 @@ describe('a turn in a conversation the hive minted', () => {
     await test.ctx.fiber.dispose()
   })
 
+  it('says once what stopped a turn when the same fault then failed its save', async () => {
+    // A competing writer refuses the turn's first write, which ends the turn,
+    // and its last one too. The reason is carried once.
+    const fault = 'SESSION_WRITER_CONFLICT: the durable history differs'
+    const test = await bench((session, message, turn) => {
+      session.append('turn/start', { turn })
+      session.append('user/message', message, { surfaceOp: 'append' })
+      session.append('turn/end', { turn, reason: { kind: 'error', error: { code: 'UNKNOWN', message: fault } } })
+    })
+    test.ctx.on('session/flush', () => {
+      throw Object.assign(new Error(fault), { code: 'SESSION_WRITER_CONFLICT' })
+    })
+
+    const { report } = await test.run({ task: 'build it', sessionId: 'conv-unsaved-same-fault', mode: 'create' })
+
+    expect(report.error?.code).toBe('UNKNOWN')
+    expect(report.error?.message.split(fault)).toHaveLength(2)
+    expect(report.error?.message).toMatch(/saving it to the conversation failed/)
+    await test.ctx.fiber.dispose()
+  })
+
   it('reports a failed turn with the error the harness itself recorded', async () => {
     const test = await bench((session, message, turn) => {
       session.append('turn/start', { turn })

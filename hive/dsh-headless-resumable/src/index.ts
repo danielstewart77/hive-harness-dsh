@@ -557,7 +557,7 @@ export async function run(
   // words were streamed; the report says so and says they were not kept,
   // where a throw from here left the adapter with "exited without reporting
   // a turn" under an answer the person had just read.
-  let unsaved: { code: string; message: string } | undefined
+  let unsaved: ReturnType<typeof unsavedTurn> | undefined
   try {
     await sessions.flush(agent.session)
   } catch (cause) {
@@ -629,15 +629,19 @@ export function apply(ctx: Context, config: Config): void {
   }
   const io: RunnerIo = { stdout: internals.stdout, stderr: internals.stderr, exit }
   if (config.resident === true) {
+    // One IO for the run and for its failure: its exit lets go of stdin, and
+    // a process that fails while the adapter holds that pipe open has to end
+    // as surely as one that finishes.
+    const residentIo = stdioIo(exit)
     void runResident(ctx, {
       sessionId: config.sessionId,
       mode: config.mode,
       ...(config.stopOnFailedCall === undefined
         ? {} : { stopOnFailedCall: config.stopOnFailedCall }),
-    }, stdioIo(exit))
+    }, residentIo)
       .catch((error: unknown) => {
         internals.stderr.write(`dsh-hive: ${error instanceof Error ? error.message : String(error)}\n`)
-        exit(1)
+        residentIo.exit(1)
       })
     return
   }
