@@ -54,6 +54,7 @@ import type { AttachmentStore } from '@deepseek-ai/dsh-attachment'
 import { idleWatchdog, timeoutOf } from '@deepseek-ai/dsh-timeout'
 import type { ResolvedPiAiProviderProfile } from './config.ts'
 import { toPiContext } from './context.ts'
+import { measurePrompt } from './replay.ts'
 import { isImageInputRefusal, toStreamChunks } from './stream.ts'
 
 /** One stream call's frozen route, shared by every attempt it makes. */
@@ -579,7 +580,7 @@ export class PiAiAdapter extends LlmAdapter {
         // Harness-owned and therefore win collisions.
         headers: requestHeaders(profile.headers),
       })
-      const iterator = toStreamChunks(events, model.contextWindow)[Symbol.asyncIterator]()
+      const iterator = toStreamChunks(events, model.contextWindow, measurePrompt(context))[Symbol.asyncIterator]()
       let exhausted = false
       try {
         while (true) {

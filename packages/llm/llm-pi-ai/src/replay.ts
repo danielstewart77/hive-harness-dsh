@@ -10,7 +10,7 @@
 
 import { LlmError } from '@deepseek-ai/dsh-llm'
 import type { Message, ModelMessageSource } from '@deepseek-ai/dsh-llm'
-import type { Api, AssistantMessage, Usage as PiUsage } from '@earendil-works/pi-ai'
+import type { Api, AssistantMessage, Context as PiContext, Message as PiMessage, Tool as PiTool, Usage as PiUsage } from '@earendil-works/pi-ai'
 
 type PiAiReplayBlock =
   | { type: 'text'; textSignature?: string }
@@ -28,6 +28,115 @@ export interface PiAiReplayState {
   responseId?: string
   stopReason: AssistantMessage['stopReason']
   blocks: PiAiReplayBlock[]
+  /**
+   * Usage the provider reported for this response, kept so a later request
+   * can hand pi-ai the real prompt size instead of its characters-over-four
+   * guess at the whole history (which counts every past reasoning block the
+   * server never charged for, and so clamps the reply cap toward one token).
+   */
+  usage?: PiUsage
+  /**
+   * {@link historyChars} of the history the request carried when this
+   * response was produced. `usage` describes that history only, so it is
+   * restored only while the history before the message measures the same;
+   * after compaction or tool-result pruning it would describe a prompt that
+   * is no longer sent.
+   */
+  promptChars?: number
+  /**
+   * {@link headerChars} of that request's system prompt and tool schemas.
+   * pi-ai stops estimating both once usage is restored, so a header that has
+   * grown since is added back to the restored usage by its own estimate.
+   */
+  headerChars?: number
+}
+
+/**
+ * Measure a pi-ai history by its characters, counting what pi-ai's own
+ * estimator counts. Only equality between two measures is ever used.
+ * @param messages - pi-ai messages in request order.
+ * @returns the total character count of their content.
+ */
+export function historyChars(messages: readonly PiMessage[]): number {
+  let chars = 0
+  for (const message of messages) {
+    if (typeof message.content === 'string') {
+      chars += message.content.length
+      continue
+    }
+    for (const block of message.content) {
+      switch (block.type) {
+        case 'text': chars += block.text.length; break
+        case 'thinking': chars += block.thinking.length; break
+        case 'toolCall': chars += block.name.length + JSON.stringify(block.arguments).length; break
+        case 'image': chars += block.data.length; break
+      }
+    }
+  }
+  return chars
+}
+
+/**
+ * Measure the request header pi-ai sends before the history.
+ * @param systemPrompt - the request's system prompt, if any.
+ * @param tools - the request's tool schemas, if any.
+ * @returns the character count of the system prompt and the serialised tools.
+ */
+export function headerChars(systemPrompt: string | undefined, tools: readonly PiTool[] | undefined): number {
+  return (systemPrompt?.length ?? 0) + (tools === undefined || tools.length === 0 ? 0 : JSON.stringify(tools).length)
+}
+
+/** The two measures recorded beside a response's usage. */
+export interface PromptMeasure {
+  /** {@link historyChars} of the request's messages. */
+  history: number
+  /** {@link headerChars} of the request's system prompt and tools. */
+  header: number
+}
+
+/**
+ * Measure a pi-ai request for recording beside its response's usage.
+ * @param context - the pi-ai context a request sends.
+ * @returns its history and header measures.
+ */
+export function measurePrompt(context: PiContext): PromptMeasure {
+  return { history: historyChars(context.messages), header: headerChars(context.systemPrompt, context.tools) }
+}
+
+/**
+ * What a replayed assistant is measured against to decide whether its
+ * recorded usage still describes the prompt now being sent.
+ */
+export interface ReplayRequest {
+  /** Route provider and model the request now goes to. */
+  provider: string
+  model: string
+  /** {@link historyChars} of the history before the message. */
+  precedingChars: number
+  /** {@link headerChars} of this request. */
+  headerChars: number
+}
+
+/** pi-ai's own characters-per-token guess, used only for a grown header. */
+const CHARS_PER_TOKEN = 4
+
+/**
+ * The usage a replayed response hands pi-ai: the recorded usage while it was
+ * counted by the model the request now goes to over the same history, plus
+ * the estimated growth of the header since; otherwise none, so pi-ai
+ * estimates the whole prompt itself.
+ */
+function restoredUsage(state: PiAiReplayState, request: ReplayRequest | undefined): PiUsage {
+  if (state.usage === undefined || request === undefined) return emptyPiUsage()
+  // Another model's tokenizer counts the same prompt differently.
+  if (state.provider !== request.provider || state.model !== request.model) return emptyPiUsage()
+  if (state.promptChars !== request.precedingChars) return emptyPiUsage()
+  // A shrunk header is not subtracted: chars/4 can overstate what was removed,
+  // so the count stays high and the cap errs low for one request, never high.
+  const grown = Math.ceil(Math.max(0, request.headerChars - (state.headerChars ?? 0)) / CHARS_PER_TOKEN)
+  return grown === 0
+    ? state.usage
+    : { ...state.usage, input: state.usage.input + grown, totalTokens: state.usage.totalTokens + grown }
 }
 
 /** Parse tool-call argument JSON; tolerate model malformations with {}. */
@@ -60,7 +169,7 @@ function emptyPiUsage(): PiUsage {
  * @param message - completed native pi-ai assistant response.
  * @returns the versioned lossless-JSON replay projection.
  */
-export function toPiReplayState(message: AssistantMessage): PiAiReplayState {
+export function toPiReplayState(message: AssistantMessage, measure?: PromptMeasure): PiAiReplayState {
   return {
     kind: 'pi-ai',
     version: 1,
@@ -87,11 +196,26 @@ export function toPiReplayState(message: AssistantMessage): PiAiReplayState {
         }
       }
     }),
+    ...measure === undefined ? {} : { usage: message.usage, promptChars: measure.history, headerChars: measure.header },
   }
 }
 
 function invalidReplay(message: string): never {
   throw new LlmError(`invalid pi-ai replay state: ${message}`, 'INVALID_REPLAY_STATE')
+}
+
+function isCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0
+}
+
+function isPiUsage(value: unknown): value is PiUsage {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const usage = value as Record<string, unknown>
+  const cost = usage['cost']
+  if (typeof cost !== 'object' || cost === null || Array.isArray(cost)) return false
+  const costs = cost as Record<string, unknown>
+  return (['input', 'output', 'cacheRead', 'cacheWrite', 'totalTokens'] as const).every(key => isCount(usage[key]))
+    && (['input', 'output', 'cacheRead', 'cacheWrite', 'total'] as const).every(key => typeof costs[key] === 'number')
 }
 
 /** Validate the adapter-private state before it reaches pi-ai. */
@@ -118,6 +242,11 @@ function readReplayState(value: unknown): PiAiReplayState {
     }
     if (block['redacted'] !== undefined && typeof block['redacted'] !== 'boolean') return invalidReplay(`block ${index} redacted must be boolean`)
   }
+  const recorded = [state['usage'], state['promptChars'], state['headerChars']].filter(value => value !== undefined).length
+  if (recorded !== 0 && recorded !== 3) return invalidReplay('usage, promptChars and headerChars must appear together')
+  if (state['promptChars'] !== undefined && !isCount(state['promptChars'])) return invalidReplay('promptChars must be a non-negative integer')
+  if (state['headerChars'] !== undefined && !isCount(state['headerChars'])) return invalidReplay('headerChars must be a non-negative integer')
+  if (state['usage'] !== undefined && !isPiUsage(state['usage'])) return invalidReplay('usage must be a pi-ai usage record')
   return state as unknown as PiAiReplayState
 }
 
@@ -157,7 +286,12 @@ function foreignAssistant(message: Message): AssistantMessage {
 }
 
 /** Recombine durable Harness content with validated pi-ai replay metadata. */
-function replayedAssistant(message: Message, source: ModelMessageSource, rawState: unknown): AssistantMessage {
+function replayedAssistant(
+  message: Message,
+  source: ModelMessageSource,
+  rawState: unknown,
+  request: ReplayRequest | undefined,
+): AssistantMessage {
   const state = readReplayState(rawState)
   if (state.provider !== source.provider) return invalidReplay('provider does not match assistant source')
   if (state.model !== source.model) return invalidReplay('model does not match assistant source')
@@ -196,7 +330,7 @@ function replayedAssistant(message: Message, source: ModelMessageSource, rawStat
     model: state.model,
     ...state.responseModel === undefined ? {} : { responseModel: state.responseModel },
     ...state.responseId === undefined ? {} : { responseId: state.responseId },
-    usage: emptyPiUsage(),
+    usage: restoredUsage(state, request),
     stopReason: state.stopReason,
     timestamp: 0,
   }
@@ -205,11 +339,15 @@ function replayedAssistant(message: Message, source: ModelMessageSource, rawStat
 /**
  * Convert one durable Harness assistant message into pi-ai history.
  * @param message - assistant content with required source and optional adapter-owned replay metadata.
+ * @param request - the request's route, its header measure and its history
+ *   measure before this message; recorded usage is restored only when the
+ *   route names the recorded model and the history measure equals the one
+ *   taken when the response was produced.
  * @returns a native pi-ai assistant message reconstructed from durable content.
  */
-export function toPiAssistant(message: Message): AssistantMessage {
+export function toPiAssistant(message: Message, request?: ReplayRequest): AssistantMessage {
   const source = message.source
   return source.kind !== 'model' || source.replayState === undefined
     ? foreignAssistant(message)
-    : replayedAssistant(message, source, source.replayState)
+    : replayedAssistant(message, source, source.replayState, request)
 }
