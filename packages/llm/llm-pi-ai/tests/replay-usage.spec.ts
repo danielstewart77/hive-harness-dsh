@@ -17,8 +17,12 @@ import type { MockServer } from './mock-server.ts'
 
 const PROVIDER = 'local-gpu'
 const MODEL = 'qwen-local'
+const OTHER_MODEL = 'other-local'
 const CONTEXT_WINDOW = 131_072
 const MAX_TOKENS = 32_768
+/** pi-ai's margin below the window, and its characters-per-token guess. */
+const PI_AI_SAFETY_TOKENS = 4_096
+const CHARS_PER_TOKEN = 4
 
 afterEach(async () => {
   vi.unstubAllEnvs()
@@ -48,7 +52,10 @@ async function localModel(server: MockServer): Promise<Context> {
         apiKeyEnv: 'PI_TEST_KEY',
         api: 'openai-completions',
         baseURL: server.url,
-        models: [{ id: MODEL, contextWindow: CONTEXT_WINDOW, maxTokens: MAX_TOKENS }],
+        models: [
+          { id: MODEL, contextWindow: CONTEXT_WINDOW, maxTokens: MAX_TOKENS },
+          { id: OTHER_MODEL, contextWindow: CONTEXT_WINDOW, maxTokens: MAX_TOKENS },
+        ],
       },
     },
   })
@@ -70,8 +77,8 @@ const pastStep = (reasoning: string): Message => createAssistantMessage({
   },
 })
 
-async function send(ctx: Context, messages: Message[]): Promise<Message> {
-  const result = await assemble(ctx, { provider: PROVIDER, model: MODEL, messages })
+async function send(ctx: Context, messages: Message[], extra: { model?: string; system?: string } = {}): Promise<Message> {
+  const result = await assemble(ctx, { provider: PROVIDER, model: MODEL, messages, ...extra })
   expect(result.finish).toEqual({ kind: 'stop' })
   return result.message
 }
@@ -107,7 +114,36 @@ describe('the reply cap after replaying recorded usage', () => {
 
     await send(ctx, [...history, latest, user('go on')])
 
-    expect(capSent(server, 1)).toBeLessThanOrEqual(CONTEXT_WINDOW - (125_000 + 1_000))
+    const trailing = Math.ceil('go on'.length / CHARS_PER_TOKEN)
+    expect(capSent(server, 1)).toBe(CONTEXT_WINDOW - (125_000 + 1_000) - trailing - PI_AI_SAFETY_TOKENS)
+  })
+
+  it('counts a system prompt that grew after the recorded step against the cap', async () => {
+    const server = await mockServer([{ events: answer(101_000, 500) }, { events: answer(121_000, 500) }])
+    const ctx = await localModel(server)
+    const history: Message[] = [user('start')]
+    const latest = await send(ctx, history, { system: 'a' })
+
+    // The history is unchanged, so its recorded usage still applies, but the
+    // system prompt has grown by 80,000 characters that usage never counted.
+    const grown = 80_000
+    await send(ctx, [...history, latest, user('go on')], { system: 'a' + 'p'.repeat(grown) })
+
+    expect(capSent(server, 1)).toBeLessThanOrEqual(
+      CONTEXT_WINDOW - (101_000 + 500) - grown / CHARS_PER_TOKEN - PI_AI_SAFETY_TOKENS)
+  })
+
+  it('does not hand a request usage that another model recorded', async () => {
+    const server = await mockServer([{ events: answer(125_000, 1_000) }, { events: answer(3_000, 500) }])
+    const ctx = await localModel(server)
+    // The first model charged 125,000 tokens for this history; the model the
+    // session switched to counts it with its own tokenizer.
+    const history: Message[] = [user('start')]
+    const latest = await send(ctx, history)
+
+    await send(ctx, [...history, latest, user('go on')], { model: OTHER_MODEL })
+
+    expect(capSent(server, 1)).toBe(MAX_TOKENS)
   })
 
   it('does not squeeze the first request after compaction replaces the history before a kept step', async () => {

@@ -8,7 +8,8 @@ import { CallId, contentHasImage, LlmError } from '@deepseek-ai/dsh-llm'
 import type { ContentBlock, GenerateOptions, Message } from '@deepseek-ai/dsh-llm'
 import type { AttachmentStore } from '@deepseek-ai/dsh-attachment'
 import type { Context as PiContext, ImageContent, Message as PiMessage, TextContent, Tool as PiTool } from '@earendil-works/pi-ai'
-import { historyChars, toPiAssistant } from './replay.ts'
+import { headerChars, historyChars, toPiAssistant } from './replay.ts'
+import type { ReplayRequest } from './replay.ts'
 
 /** Join the text blocks of a harness message. */
 function flattenText(message: Message): string {
@@ -74,6 +75,11 @@ function toolsOf(options: GenerateOptions): PiTool[] | undefined {
   }))
 }
 
+/** The measure a replayed assistant at this point of the history is checked against. */
+function replayRequest(options: GenerateOptions, header: number, messages: readonly PiMessage[]): ReplayRequest {
+  return { provider: options.provider, model: options.model, precedingChars: historyChars(messages), headerChars: header }
+}
+
 /** Assemble the request-level pi-ai context envelope shared by both conversion paths. */
 function piContext(options: GenerateOptions, messages: PiMessage[]): PiContext {
   const tools = toolsOf(options)
@@ -87,6 +93,7 @@ function piContext(options: GenerateOptions, messages: PiMessage[]): PiContext {
 function textOnlyContext(options: GenerateOptions): PiContext {
   const toolNames = new Map<CallId, string>()
   const messages: PiMessage[] = []
+  const header = headerChars(options.system, toolsOf(options))
   for (const message of options.messages) {
     if (contentHasImage(message.content)) {
       throw new LlmError('pi-ai image conversion requires the durable attachment service', 'UNSUPPORTED_CONTENT')
@@ -96,7 +103,7 @@ function textOnlyContext(options: GenerateOptions): PiContext {
       continue
     }
     if (message.role === 'assistant') {
-      const assistant = toPiAssistant(message, historyChars(messages))
+      const assistant = toPiAssistant(message, replayRequest(options, header, messages))
       for (const block of assistant.content) if (block.type === 'toolCall') toolNames.set(CallId(block.id), block.name)
       messages.push(assistant)
       continue
@@ -143,6 +150,7 @@ export function toPiContext(options: GenerateOptions, attachments?: AttachmentSt
 async function toPiContextWithImages(options: GenerateOptions, attachments: AttachmentStore): Promise<PiContext> {
   const toolNames = new Map<CallId, string>()
   const messages: PiMessage[] = []
+  const header = headerChars(options.system, toolsOf(options))
 
   for (const message of options.messages) {
     if (message.role === 'system') {
@@ -156,7 +164,7 @@ async function toPiContextWithImages(options: GenerateOptions, attachments: Atta
       continue
     }
     if (message.role === 'assistant') {
-      const assistant = toPiAssistant(message, historyChars(messages))
+      const assistant = toPiAssistant(message, replayRequest(options, header, messages))
       for (const block of assistant.content) {
         if (block.type === 'toolCall') toolNames.set(CallId(block.id), block.name)
       }
