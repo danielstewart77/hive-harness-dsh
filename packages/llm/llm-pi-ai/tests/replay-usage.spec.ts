@@ -129,8 +129,9 @@ describe('the reply cap after replaying recorded usage', () => {
     const grown = 80_000
     await send(ctx, [...history, latest, user('go on')], { system: 'a' + 'p'.repeat(grown) })
 
-    expect(capSent(server, 1)).toBeLessThanOrEqual(
-      CONTEXT_WINDOW - (101_000 + 500) - grown / CHARS_PER_TOKEN - PI_AI_SAFETY_TOKENS)
+    const trailing = Math.ceil('go on'.length / CHARS_PER_TOKEN)
+    expect(capSent(server, 1)).toBe(
+      CONTEXT_WINDOW - (101_000 + 500) - grown / CHARS_PER_TOKEN - trailing - PI_AI_SAFETY_TOKENS)
   })
 
   it('does not hand a request usage that another model recorded', async () => {

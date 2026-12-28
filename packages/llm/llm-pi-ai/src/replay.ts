@@ -131,6 +131,8 @@ function restoredUsage(state: PiAiReplayState, request: ReplayRequest | undefine
   // Another model's tokenizer counts the same prompt differently.
   if (state.provider !== request.provider || state.model !== request.model) return emptyPiUsage()
   if (state.promptChars !== request.precedingChars) return emptyPiUsage()
+  // A shrunk header is not subtracted: chars/4 can overstate what was removed,
+  // so the count stays high and the cap errs low for one request, never high.
   const grown = Math.ceil(Math.max(0, request.headerChars - (state.headerChars ?? 0)) / CHARS_PER_TOKEN)
   return grown === 0
     ? state.usage
